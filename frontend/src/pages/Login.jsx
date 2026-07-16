@@ -86,6 +86,9 @@ function Login() {
             ) : 'Sign in'}
           </Button>
         </form>
+        <div className="login-version">
+          v{import.meta.env.PACKAGE_VERSION}
+        </div>
       </section>
     </main>
   )
