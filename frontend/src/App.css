@@ -1083,6 +1083,17 @@ th {
   border: 0;
 }
 
+.cancelled-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #b42318;
+  background: #fee4e2;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
 @media (max-width: 900px) {
   .summary-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

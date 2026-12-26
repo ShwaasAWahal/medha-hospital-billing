@@ -24,6 +24,8 @@ function PrintableInvoice({
   canPrint,
   onPrint,
   hospitalSettings,
+  cancelledAt,
+  cancellationReason,
 }) {
   const netAmount = subtotal - discount
 
@@ -59,6 +61,15 @@ function PrintableInvoice({
           }
         }
         
+        .cancelled-legacy {
+          margin-bottom: 8px !important;
+          border: 2px solid #000 !important;
+          padding: 6px !important;
+          text-align: center !important;
+          font-size: 13px !important;
+          font-weight: bold !important;
+        }
+
         .invoice-header-legacy {
           border-bottom: 2px solid #000 !important;
           padding-bottom: 6px !important;
@@ -222,6 +233,13 @@ function PrintableInvoice({
           </div>
         </header>
 
+        {cancelledAt && (
+          <div className="cancelled-legacy">
+            CANCELLED on {formatJustDate(cancelledAt)}
+            {cancellationReason && ` - ${cancellationReason}`}
+          </div>
+        )}
+
         <section className="metadata-table-legacy">
           <table className="info-table-grid">
             <tbody>
@@ -302,7 +320,7 @@ function PrintableInvoice({
               )}
               <tr className="totals-row-legacy grand-total-row-legacy">
                 <td colSpan="1" className="blank-cell"></td>
-                <td colSpan="2" className="totals-label">Paid Amount (Rs.)</td>
+                <td colSpan="2" className="totals-label">{cancelledAt ? 'Cancelled Amount (Rs.)' : 'Paid Amount (Rs.)'}</td>
                 <td className="totals-value numeric">{Number(grandTotal).toFixed(2)}</td>
               </tr>
             </tbody>

@@ -20,6 +20,10 @@ export async function updateBill(billId, bill) {
   })
 }
 
-export async function deleteBill(billId) {
-  return requestData({ method: 'delete', url: `/bills/${encodeURIComponent(billId)}` })
+export async function cancelBill(billId, reason) {
+  return requestData({
+    method: 'post',
+    url: `/bills/${encodeURIComponent(billId)}/cancel`,
+    data: { reason },
+  })
 }

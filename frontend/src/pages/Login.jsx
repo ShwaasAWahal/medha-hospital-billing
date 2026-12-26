@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Button from '../components/Button.jsx'
+import { getApiErrorMessage } from '../services/api.js'
 import { InvalidCredentialsError, login } from '../services/authService.js'
 
 function Login() {
@@ -23,7 +24,7 @@ function Login() {
       if (loginError instanceof InvalidCredentialsError) {
         setError('Invalid username or password.')
       } else {
-        setError('Unable to sign in. Please try again.')
+        setError(getApiErrorMessage(loginError, 'Unable to sign in. Please try again.'))
       }
     } finally {
       setIsLoading(false)

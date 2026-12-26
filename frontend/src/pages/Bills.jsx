@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useOutletContext } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useOutletContext } from 'react-router-dom'
 import Button from '../components/Button.jsx'
 import Modal from '../components/Modal.jsx'
 import { ErrorState, LoadingState } from '../components/PageState.jsx'
@@ -7,7 +7,7 @@ import Pagination from '../components/Pagination.jsx'
 import PrintableInvoice from '../components/PrintableInvoice.jsx'
 import { getApiErrorMessage } from '../services/api.js'
 import {
-  deleteBill,
+  cancelBill,
   getBill,
   getBills,
   updateBill,
@@ -33,23 +33,9 @@ function localDateValue(value) {
   return `${year}-${month}-${day}`
 }
 
-function effectiveTaxRate(bill) {
-  const taxableAmount = Number(bill.subtotal) - Number(bill.discount)
-  if (taxableAmount <= 0) return 0
-  return Math.round((Number(bill.tax) / taxableAmount) * 10000) / 100
-}
-
 function BillEditForm({ bill, patients, isSaving, error, onCancel, onSubmit }) {
   const [patientId, setPatientId] = useState(String(bill.patient_id))
-  
-  const initialPercent = useMemo(() => {
-    const sub = Number(bill.subtotal) || 0
-    const disc = Number(bill.discount) || 0
-    if (sub <= 0) return 0
-    return Math.round((disc / sub) * 10000) / 100
-  }, [bill.subtotal, bill.discount])
-
-  const [discount, setDiscount] = useState(String(initialPercent))
+  const [discount, setDiscount] = useState(String(Number(bill.discount_percent)))
   const [paymentMode, setPaymentMode] = useState(bill.payment_mode)
   const paymentModes = ['Cash', 'Card', 'UPI']
 
@@ -81,7 +67,7 @@ function BillEditForm({ bill, patients, isSaving, error, onCancel, onSubmit }) {
             type="number"
             min="0"
             max="100"
-            step="0.1"
+            step="0.01"
             value={discount}
             onChange={(event) => setDiscount(event.target.value)}
             disabled={isSaving}
@@ -96,7 +82,7 @@ function BillEditForm({ bill, patients, isSaving, error, onCancel, onSubmit }) {
           </select>
         </label>
       </div>
-      <p className="form-note">Service items and calculated totals remain unchanged except for discount-based recalculation.</p>
+      <p className="form-note">Totals change only if you change the discount, using this bill's original tax rate. To correct services, cancel the bill and create a new one.</p>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="form-actions">
         <Button variant="secondary" onClick={onCancel} disabled={isSaving}>Cancel</Button>
@@ -106,7 +92,49 @@ function BillEditForm({ bill, patients, isSaving, error, onCancel, onSubmit }) {
   )
 }
 
+function CancelBillForm({ bill, isSaving, error, onClose, onSubmit }) {
+  const [reason, setReason] = useState('')
+
+  return (
+    <form
+      className="form-stack"
+      onSubmit={(event) => {
+        event.preventDefault()
+        onSubmit(reason.trim())
+      }}
+      aria-busy={isSaving}
+    >
+      <p>
+        Cancel bill <strong>{bill.invoice_number}</strong>? It stays in the records marked as
+        cancelled and no longer counts as revenue. This cannot be undone.
+      </p>
+      <label>
+        Reason
+        <input
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+          minLength="3"
+          maxLength="255"
+          placeholder="e.g. Wrong patient selected"
+          disabled={isSaving}
+          required
+          autoFocus
+        />
+      </label>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="form-actions">
+        <Button variant="secondary" onClick={onClose} disabled={isSaving}>Keep bill</Button>
+        <Button type="submit" variant="danger" disabled={isSaving || reason.trim().length < 3}>
+          {isSaving ? 'Cancelling…' : 'Cancel bill'}
+        </Button>
+      </div>
+    </form>
+  )
+}
+
 function Bills() {
+  const location = useLocation()
+  const navigate = useNavigate()
   const { employee } = useOutletContext()
   const isAdmin = employee?.role === 'Admin'
   const [bills, setBills] = useState([])
@@ -123,9 +151,9 @@ function Bills() {
   const [viewedBill, setViewedBill] = useState(null)
   const [isViewLoading, setIsViewLoading] = useState(false)
   const [editingBill, setEditingBill] = useState(null)
-  const [billToDelete, setBillToDelete] = useState(null)
+  const [billToCancel, setBillToCancel] = useState(null)
   const [isSaving, setIsSaving] = useState(false)
-  const [isDeleting, setIsDeleting] = useState(false)
+  const [isCancelling, setIsCancelling] = useState(false)
   const [operationError, setOperationError] = useState('')
 
   const loadData = useCallback(async () => {
@@ -150,6 +178,15 @@ function Bills() {
   useEffect(() => {
     loadData()
   }, [loadData])
+
+  // "Edit this bill" on the New bill page opens the edit window here.
+  const editBillId = location.state?.editBillId
+  useEffect(() => {
+    if (!editBillId || isLoading) return
+    const bill = bills.find((item) => item.id === editBillId)
+    if (bill) setEditingBill(bill)
+    navigate('/bills', { replace: true, state: null })
+  }, [bills, editBillId, isLoading, navigate])
 
   const patientMap = useMemo(
     () => new Map(patients.map((patient) => [patient.id, patient])),
@@ -233,18 +270,17 @@ function Bills() {
     }
   }
 
-  async function confirmDelete() {
-    setIsDeleting(true)
+  async function confirmCancel(reason) {
+    setIsCancelling(true)
     setOperationError('')
     try {
-      await deleteBill(billToDelete.id)
-      setBillToDelete(null)
-      setCurrentPage(1)
+      await cancelBill(billToCancel.id, reason)
+      setBillToCancel(null)
       await loadData()
     } catch (error) {
-      setOperationError(getApiErrorMessage(error, 'Unable to delete bill.'))
+      setOperationError(getApiErrorMessage(error, 'Unable to cancel bill.'))
     } finally {
-      setIsDeleting(false)
+      setIsCancelling(false)
     }
   }
 
@@ -340,7 +376,10 @@ function Bills() {
                     const patient = patientMap.get(bill.patient_id)
                     return (
                       <tr key={bill.id}>
-                        <td><strong>{bill.invoice_number}</strong></td>
+                        <td>
+                          <strong>{bill.invoice_number}</strong>
+                          {bill.cancelled_at && <span className="cancelled-badge">Cancelled</span>}
+                        </td>
                         <td>
                           <span className="table-primary">{patient?.full_name || `Patient #${bill.patient_id}`}</span>
                           {patient?.patient_code && <small>{patient.patient_code}</small>}
@@ -352,24 +391,26 @@ function Bills() {
                         <td>
                           <div className="table-actions">
                             <Button variant="ghost" onClick={() => openBill(bill.id)}>View</Button>
-                            <Button
-                              variant="ghost"
-                              onClick={() => {
-                                setOperationError('')
-                                setEditingBill(bill)
-                              }}
-                            >
-                              Edit
-                            </Button>
-                            {isAdmin && (
+                            {!bill.cancelled_at && (
+                              <Button
+                                variant="ghost"
+                                onClick={() => {
+                                  setOperationError('')
+                                  setEditingBill(bill)
+                                }}
+                              >
+                                Edit
+                              </Button>
+                            )}
+                            {isAdmin && !bill.cancelled_at && (
                               <Button
                                 variant="danger-ghost"
                                 onClick={() => {
                                   setOperationError('')
-                                  setBillToDelete(bill)
+                                  setBillToCancel(bill)
                                 }}
                               >
-                                Delete
+                                Cancel
                               </Button>
                             )}
                           </div>
@@ -409,9 +450,11 @@ function Bills() {
             subtotal={Number(viewedBill.subtotal)}
             discount={Number(viewedBill.discount)}
             tax={Number(viewedBill.tax)}
-            taxRate={effectiveTaxRate(viewedBill)}
+            taxRate={Number(viewedBill.tax_rate)}
             grandTotal={Number(viewedBill.grand_total)}
             paymentMode={viewedBill.payment_mode}
+            cancelledAt={viewedBill.cancelled_at}
+            cancellationReason={viewedBill.cancellation_reason}
             canPrint
             onPrint={() => window.print()}
             employeeName={viewedBill?.employee?.full_name}
@@ -441,20 +484,22 @@ function Bills() {
       </Modal>
 
       <Modal
-        isOpen={Boolean(billToDelete)}
-        title="Delete bill"
+        isOpen={Boolean(billToCancel)}
+        title="Cancel bill"
         onClose={() => {
-          if (!isDeleting) setBillToDelete(null)
+          if (!isCancelling) setBillToCancel(null)
         }}
       >
-        <div className="confirmation-content">
-          <p>Delete bill <strong>{billToDelete?.invoice_number}</strong>? This action cannot be undone.</p>
-          {operationError && <p className="form-error" role="alert">{operationError}</p>}
-          <div className="form-actions">
-            <Button variant="secondary" onClick={() => setBillToDelete(null)} disabled={isDeleting}>Cancel</Button>
-            <Button variant="danger" onClick={confirmDelete} disabled={isDeleting}>{isDeleting ? 'Deleting…' : 'Delete bill'}</Button>
-          </div>
-        </div>
+        {billToCancel && (
+          <CancelBillForm
+            key={billToCancel.id}
+            bill={billToCancel}
+            isSaving={isCancelling}
+            error={operationError}
+            onClose={() => setBillToCancel(null)}
+            onSubmit={confirmCancel}
+          />
+        )}
       </Modal>
     </div>
   )

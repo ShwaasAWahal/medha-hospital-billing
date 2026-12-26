@@ -7,11 +7,12 @@ import threading
 from typing import Any, TypeVar
 
 from sqlalchemy import Select, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from config import get_settings
-from models import Bill, BillItem, Employee, Patient, Service, HospitalSetting, AuditLog, InvoiceSequence
-from utils import calculate_bill
+from models import Bill, BillItem, Employee, EmployeeRole, Patient, Service, HospitalSetting, AuditLog, InvoiceSequence
+from utils import calculate_bill, money
 
 
 ModelType = TypeVar("ModelType", Bill, BillItem, Employee, Patient, Service, HospitalSetting, AuditLog, InvoiceSequence)
@@ -24,7 +25,13 @@ PATIENT_FIELDS = {
     "phone",
     "address",
 }
-BILL_CREATE_FIELDS = {"patient_id", "employee_id", "discount", "payment_mode"}
+BILL_CREATE_FIELDS = {
+    "patient_id",
+    "employee_id",
+    "discount",
+    "payment_mode",
+    "request_key",
+}
 BILL_UPDATE_FIELDS = {"patient_id", "discount", "payment_mode"}
 BILL_ITEM_FIELDS = {"service_name", "quantity", "unit_price"}
 EMPLOYEE_FIELDS = {"username", "password_hash", "full_name", "role"}
@@ -237,33 +244,81 @@ def _set_bill_calculation(
     bill.grand_total = totals["grand_total"]
 
 
+def _current_tax_rate(db: Session) -> Decimal:
+    return money(get_hospital_settings(db).get("tax_rate", "18"))
+
+
+def _get_bill_by_request_key(db: Session, request_key: str | None) -> Bill | None:
+    if request_key is None:
+        return None
+    return db.scalar(select(Bill).where(Bill.request_key == request_key))
+
+
+def _already_saved_bill(
+    bill: Bill,
+    bill_values: Mapping[str, Any],
+    discount_percent: Decimal,
+    calculated_items: Sequence[Mapping[str, Any]],
+) -> Bill:
+    """Return the bill saved by an earlier try, unless the details differ."""
+
+    def item_keys(items):
+        return sorted(
+            (item["service_name"], item["quantity"], item["unit_price"])
+            for item in items
+        )
+
+    is_same = (
+        bill.patient_id == bill_values["patient_id"]
+        and bill.payment_mode == bill_values["payment_mode"]
+        and bill.effective_discount_percent == discount_percent
+        and bill.cancelled_at is None
+        and item_keys(_item_values(item) for item in bill.items)
+        == item_keys(calculated_items)
+    )
+    if not is_same:
+        raise ValueError(
+            f"This bill was already saved as {bill.invoice_number} with different "
+            "details. Open it from the Bills page instead of saving again."
+        )
+    return bill
+
+
 def create_bill(
     db: Session,
     values: Mapping[str, Any],
     items: Sequence[Mapping[str, Any]] | None = None,
 ) -> Bill:
     bill_values = _validated_values(values, BILL_CREATE_FIELDS)
-    discount = bill_values.pop("discount", Decimal("0.00"))
+    discount_percent = bill_values.pop("discount", Decimal("0.00"))
+    request_key = bill_values.get("request_key")
     raw_items = [
         _validated_values(item_values, BILL_ITEM_FIELDS)
         for item_values in (items or ())
     ]
-    settings_dict = get_hospital_settings(db)
-    tax_rate = Decimal(settings_dict.get("tax_rate", "18"))
+    tax_rate = _current_tax_rate(db)
+    calculated_items, totals = calculate_bill(raw_items, discount_percent, tax_rate)
 
-    calculated_items, totals = calculate_bill(
-        raw_items,
-        discount,
-        tax_rate,
+    existing = _get_bill_by_request_key(db, request_key)
+    if existing is None:
+        bill = Bill(
+            invoice_number=_next_invoice_number(db),
+            discount_percent=discount_percent,
+            tax_rate=tax_rate,
+            **bill_values,
+            **totals,
+        )
+        bill.items = [BillItem(**item_values) for item_values in calculated_items]
+        try:
+            return _save(db, bill)
+        except IntegrityError:
+            # The same request may have been saved a moment ago by another process.
+            existing = _get_bill_by_request_key(db, request_key)
+            if existing is None:
+                raise
+    return _already_saved_bill(
+        existing, bill_values, discount_percent, calculated_items
     )
-
-    bill = Bill(
-        invoice_number=_next_invoice_number(db),
-        **bill_values,
-        **totals,
-    )
-    bill.items = [BillItem(**item_values) for item_values in calculated_items]
-    return _save(db, bill)
 
 
 def get_bill(db: Session, bill_id: int) -> Bill | None:
@@ -272,6 +327,7 @@ def get_bill(db: Session, bill_id: int) -> Bill | None:
         .options(
             joinedload(Bill.patient),
             joinedload(Bill.employee),
+            joinedload(Bill.cancelled_by),
             selectinload(Bill.items),
         )
         .where(Bill.id == bill_id)
@@ -283,7 +339,9 @@ def get_all_bills(
     db: Session, offset: int = 0, limit: int | None = None
 ) -> list[Bill]:
     statement = _with_pagination(
-        select(Bill).options(selectinload(Bill.items)).order_by(Bill.id),
+        select(Bill)
+        .options(selectinload(Bill.items), selectinload(Bill.cancelled_by))
+        .order_by(Bill.id),
         offset,
         limit,
     )
@@ -293,101 +351,46 @@ def get_all_bills(
 def update_bill(
     db: Session, bill_id: int, values: Mapping[str, Any]
 ) -> Bill | None:
-    bill = db.get(Bill, bill_id)
+    bill_values = dict(_validated_values(values, BILL_UPDATE_FIELDS))
+    bill = db.get(Bill, bill_id, with_for_update=True)
     if bill is None:
         return None
+    if bill.cancelled_at is not None:
+        raise ValueError("A cancelled bill cannot be edited")
 
-    bill_values = _validated_values(values, BILL_UPDATE_FIELDS)
-    if "discount" in bill_values:
-        discount_percent = Decimal(bill_values["discount"])
-    else:
-        discount_percent = (bill.discount / bill.subtotal * Decimal("100")) if bill.subtotal > 0 else Decimal("0.00")
+    discount_percent = bill_values.pop("discount", bill.effective_discount_percent)
+    for field, value in bill_values.items():
+        setattr(bill, field, value)
 
-    settings_dict = get_hospital_settings(db)
-    tax_rate = Decimal(settings_dict.get("tax_rate", "18"))
-
-    calculated_items, totals = calculate_bill(
-        [_item_values(item) for item in bill.items],
-        discount_percent,
-        tax_rate,
-    )
-
-    try:
-        for field, value in bill_values.items():
-            setattr(bill, field, value)
+    # Amounts change only when the discount does, and always at the tax rate the
+    # bill was made with, never at the rate currently in Settings.
+    if discount_percent != bill.effective_discount_percent:
+        tax_rate = bill.effective_tax_rate
+        if tax_rate is None:
+            tax_rate = _current_tax_rate(db)
+        calculated_items, totals = calculate_bill(
+            [_item_values(item) for item in bill.items], discount_percent, tax_rate
+        )
         _set_bill_calculation(bill, calculated_items, totals)
-        return _save(db, bill)
-    except Exception:
-        db.rollback()
-        raise
+        bill.discount_percent = discount_percent
+        bill.tax_rate = tax_rate
+
+    return _save(db, bill)
 
 
-def delete_bill(db: Session, bill_id: int) -> bool:
-    bill = db.get(Bill, bill_id)
-    if bill is None:
-        return False
-    _delete(db, bill)
-    return True
-
-
-# Bill items
-
-
-def add_bill_item(
-    db: Session, bill_id: int, values: Mapping[str, Any]
-) -> BillItem | None:
-    bill = db.get(Bill, bill_id)
+def cancel_bill(
+    db: Session, bill_id: int, employee_id: int, reason: str
+) -> Bill | None:
+    """Mark a bill as cancelled. Bills are never deleted, so numbering has no gaps."""
+    bill = db.get(Bill, bill_id, with_for_update=True)
     if bill is None:
         return None
-
-    new_item_values = _validated_values(values, BILL_ITEM_FIELDS)
-    discount_percent = (bill.discount / bill.subtotal * Decimal("100")) if bill.subtotal > 0 else Decimal("0.00")
-    settings_dict = get_hospital_settings(db)
-    tax_rate = Decimal(settings_dict.get("tax_rate", "18"))
-
-    calculated_items, totals = calculate_bill(
-        [*[_item_values(item) for item in bill.items], new_item_values],
-        discount_percent,
-        tax_rate,
-    )
-    item = BillItem(**calculated_items[-1])
-
-    try:
-        bill.items.append(item)
-        _set_bill_calculation(bill, calculated_items, totals)
-        _save(db, bill)
-        db.refresh(item)
-        return item
-    except Exception:
-        db.rollback()
-        raise
-
-
-def remove_bill_item(db: Session, item_id: int) -> bool:
-    item = db.get(BillItem, item_id)
-    if item is None:
-        return False
-
-    bill = item.bill
-    remaining_items = [existing for existing in bill.items if existing.id != item_id]
-    discount_percent = (bill.discount / bill.subtotal * Decimal("100")) if bill.subtotal > 0 else Decimal("0.00")
-    settings_dict = get_hospital_settings(db)
-    tax_rate = Decimal(settings_dict.get("tax_rate", "18"))
-
-    calculated_items, totals = calculate_bill(
-        [_item_values(existing) for existing in remaining_items],
-        discount_percent,
-        tax_rate,
-    )
-
-    try:
-        bill.items.remove(item)
-        _set_bill_calculation(bill, calculated_items, totals)
-        _save(db, bill)
-    except Exception:
-        db.rollback()
-        raise
-    return True
+    if bill.cancelled_at is not None:
+        raise ValueError("This bill is already cancelled")
+    bill.cancelled_at = datetime.now(UTC)
+    bill.cancelled_by_id = employee_id
+    bill.cancellation_reason = reason
+    return _save(db, bill)
 
 
 # Employees
@@ -398,12 +401,26 @@ def create_employee(db: Session, values: Mapping[str, Any]) -> Employee:
     return _save(db, employee)
 
 
+def _ensure_not_last_admin(db: Session, employee_id: int) -> None:
+    # Lock the admin rows so two admins cannot remove each other simultaneously.
+    admin_ids = db.scalars(
+        select(Employee.id)
+        .where(Employee.role == EmployeeRole.ADMIN)
+        .order_by(Employee.id)
+        .with_for_update()
+    ).all()
+    if list(admin_ids) == [employee_id]:
+        raise ValueError("At least one admin account must remain")
+
+
 def update_employee(
     db: Session, employee_id: int, values: Mapping[str, Any]
 ) -> Employee | None:
     employee = db.get(Employee, employee_id)
     if employee is None:
         return None
+    if values.get("role", EmployeeRole.ADMIN) != EmployeeRole.ADMIN:
+        _ensure_not_last_admin(db, employee_id)
     return _apply_updates(db, employee, values, EMPLOYEE_FIELDS)
 
 
@@ -411,6 +428,7 @@ def delete_employee(db: Session, employee_id: int) -> bool:
     employee = db.get(Employee, employee_id)
     if employee is None:
         return False
+    _ensure_not_last_admin(db, employee_id)
     _delete(db, employee)
     return True
 

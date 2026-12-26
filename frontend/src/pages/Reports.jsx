@@ -102,7 +102,8 @@ function Reports() {
     setIsLoading(true)
     setError('')
     try {
-      setBills(await getBills())
+      const allBills = await getBills()
+      setBills(allBills.filter((bill) => !bill.cancelled_at))
     } catch (requestError) {
       setError(getApiErrorMessage(requestError, 'Unable to load report data.'))
     } finally {
@@ -215,7 +216,7 @@ function Reports() {
     <div>
       <header className="page-heading">
         <h1>Reports</h1>
-        <p>Revenue and billing performance based on saved invoices.</p>
+        <p>Revenue and billing performance based on saved invoices. Cancelled bills are not counted.</p>
       </header>
       <section className="report-summary" aria-label="Report summary">
         {cards.map((card) => (

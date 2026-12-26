@@ -65,7 +65,7 @@ function Dashboard() {
     return <ErrorState message={error} />
   }
 
-  const billsToday = bills.filter((bill) => isToday(bill.created_at))
+  const billsToday = bills.filter((bill) => !bill.cancelled_at && isToday(bill.created_at))
   const patientsToday = patients.filter((patient) => isToday(patient.created_at))
   const todayRevenue = billsToday.reduce(
     (total, bill) => total + Number(bill.grand_total),
@@ -83,6 +83,7 @@ function Dashboard() {
       patientName: patientNames.get(bill.patient_id) || `Patient #${bill.patient_id}`,
       date: dateFormatter.format(new Date(bill.created_at)),
       paymentMode: bill.payment_mode,
+      isCancelled: Boolean(bill.cancelled_at),
       total: currencyFormatter.format(Number(bill.grand_total)),
     }))
 
