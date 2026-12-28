@@ -1,9 +1,10 @@
 """FastAPI route declarations."""
 
 from collections.abc import Callable
-from typing import Annotated, TypeVar
+from datetime import date
+from typing import Annotated, Literal, TypeVar
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -21,17 +22,23 @@ from login_limit import WINDOW, clear_attempts, get_client_ip, register_attempt
 from models import Employee, EmployeeRole
 from schemas import (
     BillCancel,
+    AuditLogPage,
     BillCreate,
+    BillDetailResponse,
+    BillPage,
     BillResponse,
     BillUpdate,
     DashboardResponse,
+    DashboardSummary,
     EmployeeCreate,
     EmployeeResponse,
     EmployeeUpdate,
     MessageResponse,
     PatientCreate,
+    PatientPage,
     PatientResponse,
     PatientUpdate,
+    ReportSummary,
     ServiceCreate,
     ServiceResponse,
     ServiceUpdate,
@@ -54,6 +61,11 @@ AdminEmployee = Annotated[
     Employee,
     Depends(require_roles(EmployeeRole.ADMIN)),
 ]
+
+
+SearchText = Annotated[str, Query(max_length=200)]
+Offset = Annotated[int, Query(ge=0, le=10_000_000)]
+Limit = Annotated[int, Query(ge=1, le=100)]
 
 
 def _write(operation: Callable[[], ResultType]) -> ResultType:
@@ -118,7 +130,28 @@ def dashboard(current_employee: AuthenticatedEmployee) -> DashboardResponse:
     )
 
 
+@router.get(
+    "/dashboard/summary", response_model=DashboardSummary, tags=["dashboard"]
+)
+def dashboard_summary(
+    db: Annotated[Session, Depends(get_db)],
+    _current_employee: StaffEmployee,
+) -> DashboardSummary:
+    return crud.get_dashboard_summary(db)
+
+
+@router.get("/reports/summary", response_model=ReportSummary, tags=["reports"])
+def report_summary(
+    db: Annotated[Session, Depends(get_db)],
+    _current_employee: AdminEmployee,
+) -> ReportSummary:
+    return crud.get_report_summary(db)
+
+
 # Patients
+#
+# The unpaged lists (/patients, /bills, /audit-logs) load everything. They remain
+# only for desktop apps up to version 1.0.1; use the /search routes instead.
 
 
 @router.post(
@@ -141,6 +174,18 @@ def list_patients(
     _current_employee: StaffEmployee,
 ) -> list[PatientResponse]:
     return crud.get_all_patients(db)
+
+
+@router.get("/patients/search", response_model=PatientPage, tags=["patients"])
+def search_patients(
+    db: Annotated[Session, Depends(get_db)],
+    _current_employee: StaffEmployee,
+    query: SearchText = "",
+    offset: Offset = 0,
+    limit: Limit = 20,
+) -> PatientPage:
+    items, total = crud.search_patients(db, query, offset, limit)
+    return PatientPage(items=items, total=total)
 
 
 @router.get(
@@ -207,7 +252,14 @@ def create_bill(
     bill_values = payload.model_dump(exclude={"items"})
     bill_values["employee_id"] = current_employee.id
     item_values = [item.model_dump() for item in payload.items]
-    bill = _write(lambda: crud.create_bill(db, bill_values, item_values))
+    bill = _write(
+        lambda: crud.create_bill(
+            db,
+            bill_values,
+            item_values,
+            allow_custom_prices=current_employee.role == EmployeeRole.ADMIN,
+        )
+    )
     complete_bill = crud.get_bill(db, bill.id)
     if complete_bill is None:
         raise HTTPException(status_code=404, detail="Bill not found")
@@ -222,7 +274,37 @@ def list_bills(
     return crud.get_all_bills(db)
 
 
-@router.get("/bills/{bill_id}", response_model=BillResponse, tags=["bills"])
+@router.get("/bills/search", response_model=BillPage, tags=["bills"])
+def search_bills(
+    db: Annotated[Session, Depends(get_db)],
+    _current_employee: StaffEmployee,
+    invoice: SearchText = "",
+    patient: SearchText = "",
+    day: date | None = None,
+    sort: Literal[
+        "date-desc",
+        "date-asc",
+        "invoice-asc",
+        "invoice-desc",
+        "total-asc",
+        "total-desc",
+    ] = "date-desc",
+    offset: Offset = 0,
+    limit: Limit = 20,
+) -> BillPage:
+    items, total = crud.search_bills(
+        db,
+        invoice=invoice,
+        patient=patient,
+        day=day,
+        sort=sort,
+        offset=offset,
+        limit=limit,
+    )
+    return BillPage(items=items, total=total)
+
+
+@router.get("/bills/{bill_id}", response_model=BillDetailResponse, tags=["bills"])
 def get_bill(
     bill_id: int,
     db: Annotated[Session, Depends(get_db)],
@@ -347,7 +429,7 @@ def delete_employee(
 def create_service(
     payload: ServiceCreate,
     db: Annotated[Session, Depends(get_db)],
-    _current_employee: StaffEmployee,
+    _current_employee: AdminEmployee,
 ) -> ServiceResponse:
     return _write(lambda: crud.create_service(db, payload.model_dump()))
 
@@ -365,7 +447,7 @@ def update_service(
     service_id: int,
     payload: ServiceUpdate,
     db: Annotated[Session, Depends(get_db)],
-    _current_employee: StaffEmployee,
+    _current_employee: AdminEmployee,
 ) -> ServiceResponse:
     service = _write(
         lambda: crud.update_service(
@@ -441,3 +523,19 @@ def get_audit_logs(
     _current_employee: AdminEmployee,
 ) -> list[AuditLogResponse]:
     return crud.get_all_audit_logs(db)
+
+
+@router.get("/audit-logs/search", response_model=AuditLogPage, tags=["audit_logs"])
+def search_audit_logs(
+    db: Annotated[Session, Depends(get_db)],
+    _current_employee: AdminEmployee,
+    query: SearchText = "",
+    action: SearchText = "",
+    table: SearchText = "",
+    offset: Offset = 0,
+    limit: Limit = 20,
+) -> AuditLogPage:
+    items, total = crud.search_audit_logs(
+        db, query=query, action=action, table=table, offset=offset, limit=limit
+    )
+    return AuditLogPage(items=items, total=total)

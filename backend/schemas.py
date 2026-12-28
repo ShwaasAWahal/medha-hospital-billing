@@ -1,6 +1,6 @@
 """Pydantic request and response schemas belong in this module."""
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -139,6 +139,56 @@ class BillResponse(BaseSchema):
     items: list[BillItemResponse]
 
 
+class BillDetailResponse(BillResponse):
+    patient: PatientResponse
+
+
+class BillListItem(BaseSchema):
+    """A bill as shown in tables, without its line items."""
+
+    id: int
+    invoice_number: str
+    patient_id: int
+    patient: PatientResponse
+    grand_total: Decimal
+    payment_mode: str
+    created_at: datetime
+    discount_percent: Decimal = Field(validation_alias="effective_discount_percent")
+    cancelled_at: datetime | None
+
+
+class BillPage(BaseSchema):
+    items: list[BillListItem]
+    total: int
+
+
+class PatientPage(BaseSchema):
+    items: list[PatientResponse]
+    total: int
+
+
+class DashboardSummary(BaseSchema):
+    today_revenue: Decimal
+    bills_today: int
+    patients_today: int
+    recent_bills: list[BillListItem]
+
+
+class RevenuePoint(BaseModel):
+    start: date
+    revenue: Decimal
+
+
+class ReportSummary(BaseModel):
+    today_revenue: Decimal
+    weekly_revenue: Decimal
+    monthly_revenue: Decimal
+    bill_count: int
+    average_bill_value: Decimal
+    daily: list[RevenuePoint]
+    monthly: list[RevenuePoint]
+
+
 class DashboardResponse(BaseModel):
     message: str
     employee: EmployeeResponse
@@ -205,3 +255,12 @@ class AuditLogResponse(BaseModel):
     previous_state: str | None
     new_state: str | None
     timestamp: datetime
+
+
+class AuditLogListItem(AuditLogResponse):
+    employee_name: str | None
+
+
+class AuditLogPage(BaseModel):
+    items: list[AuditLogListItem]
+    total: int

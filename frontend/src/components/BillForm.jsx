@@ -1,5 +1,5 @@
 import Button from './Button.jsx'
-import PatientSearch from './PatientSearch.jsx'
+import PatientPicker from './PatientPicker.jsx'
 import PrintableInvoice from './PrintableInvoice.jsx'
 
 const currencyFormatter = new Intl.NumberFormat('en-IN', {
@@ -8,14 +8,8 @@ const currencyFormatter = new Intl.NumberFormat('en-IN', {
 })
 
 function BillForm({
-  patientSearch,
-  onPatientSearchChange,
-  patientResults,
   selectedPatient,
   onSelectPatient,
-  isPatientLoading,
-  patientError,
-  onRetryPatients,
   services,
   availableServices = [],
   onServiceChange,
@@ -34,6 +28,7 @@ function BillForm({
   onStartNewBill,
   onEditSavedBill,
   onPrint,
+  canEditPrices,
   employeeName,
   hospitalSettings,
 }) {
@@ -63,49 +58,11 @@ function BillForm({
       <form className="panel form-stack bill-editor" onSubmit={onSubmit} aria-busy={isSaving}>
         <section className="form-section">
           <h2>Patient</h2>
-          {selectedPatient ? (
-            <div className="selected-patient">
-              <div>
-                <strong>{selectedPatient.full_name}</strong>
-                <span>{selectedPatient.patient_code} · {selectedPatient.phone || 'No phone'}</span>
-              </div>
-              <Button variant="ghost" onClick={() => onSelectPatient(null)} disabled={isLocked}>Change</Button>
-            </div>
-          ) : (
-            <div className="patient-picker">
-              <PatientSearch
-                value={patientSearch}
-                onChange={onPatientSearchChange}
-                placeholder="Search by code, name, or phone"
-              />
-              {isPatientLoading && (
-                <span className="inline-status" role="status">
-                  <span className="page-spinner" aria-hidden="true" /> Loading patients…
-                </span>
-              )}
-              {patientError && (
-                <div className="status-message error-message" role="alert">
-                  <span>{patientError}</span>
-                  <Button variant="secondary" onClick={onRetryPatients}>Try again</Button>
-                </div>
-              )}
-              {patientSearch && !isPatientLoading && !patientError && (
-                <div className="patient-results">
-                  {patientResults.length ? patientResults.map((patient) => (
-                    <button
-                      type="button"
-                      key={patient.id}
-                      className="patient-result"
-                      onClick={() => onSelectPatient(patient)}
-                    >
-                      <strong>{patient.full_name}</strong>
-                      <span>{patient.patient_code} · {patient.phone || 'No phone'}</span>
-                    </button>
-                  )) : <p className="empty-state">No matching patients.</p>}
-                </div>
-              )}
-            </div>
-          )}
+          <PatientPicker
+            selectedPatient={selectedPatient}
+            onSelect={onSelectPatient}
+            disabled={isLocked}
+          />
         </section>
 
         <section className="form-section">
@@ -165,7 +122,8 @@ function BillForm({
                     value={service.unit_price}
                     onChange={(event) => onServiceChange(service.id, 'unit_price', event.target.value)}
                     placeholder="0.00"
-                    disabled={isLocked}
+                    disabled={isLocked || !canEditPrices}
+                    title={canEditPrices ? undefined : 'Only an admin can change prices'}
                     required
                   />
                 </label>

@@ -3,8 +3,7 @@ import { Link, useOutletContext } from 'react-router-dom'
 import BillTable from '../components/BillTable.jsx'
 import { ErrorState, LoadingState } from '../components/PageState.jsx'
 import { getApiErrorMessage } from '../services/api.js'
-import { getBills } from '../services/billService.js'
-import { getPatients } from '../services/patientService.js'
+import { getDashboardSummary } from '../services/reportService.js'
 
 const currencyFormatter = new Intl.NumberFormat('en-IN', {
   style: 'currency',
@@ -15,16 +14,9 @@ const dateFormatter = new Intl.DateTimeFormat('en-IN', {
   dateStyle: 'medium',
 })
 
-function isToday(value) {
-  const date = new Date(value)
-  const today = new Date()
-  return !Number.isNaN(date.getTime()) && date.toDateString() === today.toDateString()
-}
-
 function Dashboard() {
   const { employee } = useOutletContext()
-  const [bills, setBills] = useState([])
-  const [patients, setPatients] = useState([])
+  const [summary, setSummary] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -33,15 +25,8 @@ function Dashboard() {
 
     async function loadDashboard() {
       try {
-        const [billData, patientData] = await Promise.all([
-          getBills(),
-          getPatients(),
-        ])
-
-        if (isActive) {
-          setBills(billData)
-          setPatients(patientData)
-        }
+        const data = await getDashboardSummary()
+        if (isActive) setSummary(data)
       } catch (requestError) {
         if (isActive) {
           setError(getApiErrorMessage(requestError, 'Unable to load dashboard data.'))
@@ -65,32 +50,20 @@ function Dashboard() {
     return <ErrorState message={error} />
   }
 
-  const billsToday = bills.filter((bill) => !bill.cancelled_at && isToday(bill.created_at))
-  const patientsToday = patients.filter((patient) => isToday(patient.created_at))
-  const todayRevenue = billsToday.reduce(
-    (total, bill) => total + Number(bill.grand_total),
-    0,
-  )
-  const patientNames = new Map(
-    patients.map((patient) => [patient.id, patient.full_name]),
-  )
-  const recentBills = [...bills]
-    .sort((first, second) => new Date(second.created_at) - new Date(first.created_at))
-    .slice(0, 5)
-    .map((bill) => ({
-      id: bill.id,
-      invoiceNumber: bill.invoice_number,
-      patientName: patientNames.get(bill.patient_id) || `Patient #${bill.patient_id}`,
-      date: dateFormatter.format(new Date(bill.created_at)),
-      paymentMode: bill.payment_mode,
-      isCancelled: Boolean(bill.cancelled_at),
-      total: currencyFormatter.format(Number(bill.grand_total)),
-    }))
+  const recentBills = summary.recent_bills.map((bill) => ({
+    id: bill.id,
+    invoiceNumber: bill.invoice_number,
+    patientName: bill.patient.full_name,
+    date: dateFormatter.format(new Date(bill.created_at)),
+    paymentMode: bill.payment_mode,
+    isCancelled: Boolean(bill.cancelled_at),
+    total: currencyFormatter.format(Number(bill.grand_total)),
+  }))
 
   const summaryCards = [
-    { label: "Today's revenue", value: currencyFormatter.format(todayRevenue) },
-    { label: 'Bills today', value: billsToday.length },
-    { label: 'Patients today', value: patientsToday.length },
+    { label: "Today's revenue", value: currencyFormatter.format(Number(summary.today_revenue)) },
+    { label: 'Bills today', value: summary.bills_today },
+    { label: 'Patients today', value: summary.patients_today },
   ]
 
   return (

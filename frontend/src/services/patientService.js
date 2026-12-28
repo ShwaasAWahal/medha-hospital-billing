@@ -1,11 +1,7 @@
 import { requestData } from './api.js'
 
-export async function getPatients() {
-  return requestData({ method: 'get', url: '/patients' })
-}
-
-export async function getPatient(patientId) {
-  return requestData({ method: 'get', url: `/patients/${encodeURIComponent(patientId)}` })
+export async function searchPatients(params) {
+  return requestData({ method: 'get', url: '/patients/search', params })
 }
 
 export async function createPatient(patient) {

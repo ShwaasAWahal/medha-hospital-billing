@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useOutletContext, Navigate } from 'react-router-dom'
 import { ErrorState, LoadingState } from '../components/PageState.jsx'
 import Pagination from '../components/Pagination.jsx'
-import { getApiErrorMessage } from '../services/api.js'
-import { getAuditLogs } from '../services/auditService.js'
-import { getEmployees } from '../services/employeeService.js'
+import useDebouncedValue from '../hooks/useDebouncedValue.js'
+import usePagedList from '../hooks/usePagedList.js'
+import { searchAuditLogs } from '../services/auditService.js'
 
 const PAGE_SIZE = 8
 
@@ -73,69 +73,21 @@ function AuditLogs() {
   const { employee: loggedInEmployee } = useOutletContext()
   const isAdmin = loggedInEmployee?.role === 'Admin'
 
-  const [logs, setLogs] = useState([])
-  const [employees, setEmployees] = useState([])
   const [searchTerm, setSearchTerm] = useState('')
   const [tableFilter, setTableFilter] = useState('')
   const [actionFilter, setActionFilter] = useState('')
   const [currentPage, setCurrentPage] = useState(1)
-  const [isLoading, setIsLoading] = useState(true)
-  const [loadError, setLoadError] = useState('')
-
-  const loadData = useCallback(async () => {
-    setIsLoading(true)
-    setLoadError('')
-    try {
-      const [logsData, employeesData] = await Promise.all([
-        getAuditLogs(),
-        getEmployees(),
-      ])
-      setLogs(logsData)
-      setEmployees(employeesData)
-    } catch (error) {
-      setLoadError(getApiErrorMessage(error, 'Unable to load security logs.'))
-    } finally {
-      setIsLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    loadData()
-  }, [loadData])
-
-  const employeeMap = useMemo(
-    () => new Map(employees.map((emp) => [emp.id, emp])),
-    [employees],
-  )
-
-  const filteredLogs = useMemo(() => {
-    return logs.filter((log) => {
-      // 1. Search Query (matches table, target id, cashier name)
-      const query = searchTerm.trim().toLowerCase()
-      const employee = log.employee_id ? employeeMap.get(log.employee_id) : null
-      const cashierName = employee ? employee.full_name.toLowerCase() : 'system'
-      const matchesSearch = !query || (
-        log.target_table.toLowerCase().includes(query) ||
-        log.target_id.toLowerCase().includes(query) ||
-        cashierName.includes(query)
-      )
-
-      // 2. Action Filter
-      const matchesAction = !actionFilter || log.action === actionFilter
-
-      // 3. Table Filter
-      const matchesTable = !tableFilter || log.target_table === tableFilter
-
-      return matchesSearch && matchesAction && matchesTable
-    })
-  }, [logs, searchTerm, actionFilter, tableFilter, employeeMap])
-
-  // Pagination
-  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / PAGE_SIZE))
-  const safePage = Math.min(currentPage, totalPages)
-  const visibleLogs = filteredLogs.slice(
-    (safePage - 1) * PAGE_SIZE,
-    safePage * PAGE_SIZE,
+  const {
+    items: visibleLogs,
+    total,
+    totalPages,
+    isLoading,
+    error: loadError,
+    reload,
+  } = usePagedList(
+    searchAuditLogs,
+    { query: useDebouncedValue(searchTerm), action: actionFilter, table: tableFilter },
+    { page: currentPage, pageSize: PAGE_SIZE, errorMessage: 'Unable to load security logs.' },
   )
 
   // Non-admins are redirected or denied
@@ -270,11 +222,11 @@ function AuditLogs() {
         {isLoading ? (
           <LoadingState message="Loading security audit trail…" />
         ) : loadError ? (
-          <ErrorState message={loadError} onRetry={loadData} />
+          <ErrorState message={loadError} onRetry={reload} />
         ) : (
           <>
             <div className="table-meta">
-              <span>{filteredLogs.length} entries found</span>
+              <span>{total} entries found</span>
             </div>
             <div className="table-wrap">
               <table className="patients-table">
@@ -297,12 +249,8 @@ function AuditLogs() {
                     </tr>
                   ) : (
                     visibleLogs.map((log) => {
-                      const employee = log.employee_id
-                        ? employeeMap.get(log.employee_id)
-                        : null
-                      const cashierName = employee
-                        ? employee.full_name
-                        : 'System/Default'
+                      const cashierName = log.employee_name
+                        || (log.employee_id ? `Deleted employee #${log.employee_id}` : 'System/Default')
 
                       return (
                         <tr key={log.id}>
@@ -324,7 +272,7 @@ function AuditLogs() {
               </table>
             </div>
             <Pagination
-              currentPage={safePage}
+              currentPage={currentPage}
               totalPages={totalPages}
               onPageChange={setCurrentPage}
               label="Audit logs pagination"

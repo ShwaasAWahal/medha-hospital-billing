@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom'
 import BillForm from '../components/BillForm.jsx'
+import { ErrorState } from '../components/PageState.jsx'
 import { getApiErrorMessage } from '../services/api.js'
 import { createBill } from '../services/billService.js'
-import { getPatients } from '../services/patientService.js'
 import { getServices } from '../services/serviceService.js'
 import { getSettings } from '../services/settingService.js'
 
@@ -38,8 +38,7 @@ function NewBill() {
   const location = useLocation()
   const navigate = useNavigate()
   const { employee } = useOutletContext()
-  const [patients, setPatients] = useState([])
-  const [patientSearch, setPatientSearch] = useState('')
+  const isAdmin = employee?.role === 'Admin'
   const [selectedPatient, setSelectedPatient] = useState(() => {
     return location.state?.selectedPatient || null
   })
@@ -49,8 +48,7 @@ function NewBill() {
       window.history.replaceState({}, document.title)
     }
   }, [location])
-  const [isPatientLoading, setIsPatientLoading] = useState(true)
-  const [patientError, setPatientError] = useState('')
+  const [loadError, setLoadError] = useState('')
   const [services, setServices] = useState(() => [createServiceRow()])
   const [availableServices, setAvailableServices] = useState([])
   const [hospitalSettings, setHospitalSettings] = useState(null)
@@ -61,38 +59,23 @@ function NewBill() {
   const [savedBill, setSavedBill] = useState(null)
   const [requestKey, setRequestKey] = useState(createRequestKey)
 
-  const loadPatients = useCallback(async () => {
-    setIsPatientLoading(true)
-    setPatientError('')
+  const loadFormData = useCallback(async () => {
+    setLoadError('')
     try {
-      const [patientData, serviceData, settingsData] = await Promise.all([
-        getPatients(),
+      const [serviceData, settingsData] = await Promise.all([
         getServices(),
         getSettings(),
       ])
-      setPatients(patientData)
       setAvailableServices(serviceData)
       setHospitalSettings(settingsData)
     } catch (error) {
-      setPatientError(getApiErrorMessage(error, 'Unable to load patient, service or settings data.'))
-    } finally {
-      setIsPatientLoading(false)
+      setLoadError(getApiErrorMessage(error, 'Unable to load services or settings.'))
     }
   }, [])
 
   useEffect(() => {
-    loadPatients()
-  }, [loadPatients])
-
-  const patientResults = useMemo(() => {
-    const query = patientSearch.trim().toLowerCase()
-    if (!query) return []
-    return patients.filter((patient) => (
-      patient.patient_code.toLowerCase().includes(query)
-      || patient.full_name.toLowerCase().includes(query)
-      || patient.phone?.toLowerCase().includes(query)
-    )).slice(0, 6)
-  }, [patientSearch, patients])
+    loadFormData()
+  }, [loadFormData])
 
   const totals = useMemo(() => {
     const lineTotals = services.map((service) => roundMoney(
@@ -116,7 +99,6 @@ function NewBill() {
 
   function startNewBill() {
     setSelectedPatient(null)
-    setPatientSearch('')
     setServices([createServiceRow()])
     setDiscount('0')
     setPaymentMode('')
@@ -127,7 +109,6 @@ function NewBill() {
 
   function selectPatient(patient) {
     setSelectedPatient(patient)
-    setPatientSearch('')
     setSaveError('')
   }
 
@@ -167,6 +148,22 @@ function NewBill() {
     return ''
   }
 
+  // Receptionists cannot type prices, so bring their draft up to date if an
+  // admin changed the service list after this page was opened.
+  async function refreshListPrices() {
+    try {
+      const latest = await getServices()
+      const prices = new Map(latest.map((service) => [service.name, String(service.price)]))
+      setAvailableServices(latest)
+      setServices((current) => current.map((service) => ({
+        ...service,
+        unit_price: prices.get(service.service_name) ?? service.unit_price,
+      })))
+    } catch {
+      // The save error is already shown.
+    }
+  }
+
   async function saveBill(event) {
     event.preventDefault()
     if (savedBill) return
@@ -193,6 +190,7 @@ function NewBill() {
       setSavedBill(bill)
     } catch (error) {
       setSaveError(getApiErrorMessage(error, 'Unable to save bill.'))
+      if (!isAdmin && error.response?.status === 400) await refreshListPrices()
     } finally {
       setIsSaving(false)
     }
@@ -204,15 +202,10 @@ function NewBill() {
         <h1>New bill</h1>
         <p>Create a patient invoice and add billable services.</p>
       </header>
+      {loadError && <ErrorState message={loadError} onRetry={loadFormData} />}
       <BillForm
-        patientSearch={patientSearch}
-        onPatientSearchChange={(event) => setPatientSearch(event.target.value)}
-        patientResults={patientResults}
         selectedPatient={selectedPatient}
         onSelectPatient={selectPatient}
-        isPatientLoading={isPatientLoading}
-        patientError={patientError}
-        onRetryPatients={loadPatients}
         services={services}
         availableServices={availableServices}
         onServiceChange={changeService}
@@ -237,6 +230,7 @@ function NewBill() {
         onStartNewBill={startNewBill}
         onEditSavedBill={() => navigate('/bills', { state: { editBillId: savedBill.id } })}
         onPrint={() => window.print()}
+        canEditPrices={isAdmin}
         employeeName={employee?.full_name}
         hospitalSettings={hospitalSettings}
       />

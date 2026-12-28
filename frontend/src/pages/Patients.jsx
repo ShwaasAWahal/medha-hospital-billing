@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom'
 import Button from '../components/Button.jsx'
 import Modal from '../components/Modal.jsx'
 import { ErrorState, LoadingState } from '../components/PageState.jsx'
 import Pagination from '../components/Pagination.jsx'
 import PatientSearch from '../components/PatientSearch.jsx'
+import useDebouncedValue from '../hooks/useDebouncedValue.js'
+import usePagedList from '../hooks/usePagedList.js'
 import { getApiErrorMessage } from '../services/api.js'
 import {
   createPatient,
   deletePatient,
-  getPatients,
+  searchPatients,
   updatePatient,
 } from '../services/patientService.js'
 
@@ -140,10 +142,8 @@ function Patients() {
   const location = useLocation()
   const { employee } = useOutletContext()
   const isAdmin = employee?.role === 'Admin'
-  const [patients, setPatients] = useState([])
   const [searchTerm, setSearchTerm] = useState('')
   const [currentPage, setCurrentPage] = useState(1)
-  const [isLoading, setIsLoading] = useState(true)
 
   useEffect(() => {
     if (location.state?.openRegister) {
@@ -151,7 +151,6 @@ function Patients() {
       window.history.replaceState({}, document.title)
     }
   }, [location])
-  const [loadError, setLoadError] = useState('')
   const [isFormOpen, setIsFormOpen] = useState(false)
   const [editingPatient, setEditingPatient] = useState(null)
   const [patientToDelete, setPatientToDelete] = useState(null)
@@ -159,37 +158,17 @@ function Patients() {
   const [isDeleting, setIsDeleting] = useState(false)
   const [operationError, setOperationError] = useState('')
 
-  const loadPatients = useCallback(async () => {
-    setIsLoading(true)
-    setLoadError('')
-    try {
-      setPatients(await getPatients())
-    } catch (error) {
-      setLoadError(getApiErrorMessage(error, 'Unable to load patients.'))
-    } finally {
-      setIsLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    loadPatients()
-  }, [loadPatients])
-
-  const filteredPatients = useMemo(() => {
-    const query = searchTerm.trim().toLowerCase()
-    if (!query) return patients
-    return patients.filter((patient) => (
-      patient.patient_code.toLowerCase().includes(query)
-      || patient.full_name.toLowerCase().includes(query)
-      || patient.phone?.toLowerCase().includes(query)
-    ))
-  }, [patients, searchTerm])
-
-  const totalPages = Math.max(1, Math.ceil(filteredPatients.length / PAGE_SIZE))
-  const safePage = Math.min(currentPage, totalPages)
-  const visiblePatients = filteredPatients.slice(
-    (safePage - 1) * PAGE_SIZE,
-    safePage * PAGE_SIZE,
+  const {
+    items: visiblePatients,
+    total,
+    totalPages,
+    isLoading,
+    error: loadError,
+    reload,
+  } = usePagedList(
+    searchPatients,
+    { query: useDebouncedValue(searchTerm) },
+    { page: currentPage, pageSize: PAGE_SIZE, errorMessage: 'Unable to load patients.' },
   )
 
   function openCreateModal() {
@@ -216,7 +195,7 @@ function Patients() {
         await updatePatient(editingPatient.id, values)
         setIsFormOpen(false)
         setCurrentPage(1)
-        await loadPatients()
+        await reload()
       } else {
         const newPatient = await createPatient(values)
         setIsFormOpen(false)
@@ -241,7 +220,7 @@ function Patients() {
       await deletePatient(patientToDelete.id)
       setPatientToDelete(null)
       setCurrentPage(1)
-      await loadPatients()
+      await reload()
     } catch (error) {
       setOperationError(getApiErrorMessage(error, 'Unable to delete patient.'))
     } finally {
@@ -268,12 +247,12 @@ function Patients() {
             }}
             placeholder="Search by code, name, or phone"
           />
-          <span className="record-count">{filteredPatients.length} patients</span>
+          <span className="record-count">{total} patients</span>
         </div>
         {isLoading ? (
           <LoadingState message="Loading patients…" />
         ) : loadError ? (
-          <ErrorState message={loadError} onRetry={loadPatients} />
+          <ErrorState message={loadError} onRetry={reload} />
         ) : (
           <>
             <div className="table-wrap">
@@ -314,7 +293,7 @@ function Patients() {
               </table>
             </div>
             <Pagination
-              currentPage={safePage}
+              currentPage={currentPage}
               totalPages={totalPages}
               onPageChange={setCurrentPage}
               label="Patient table pagination"

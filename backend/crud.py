@@ -1,14 +1,14 @@
 """Database create, read, update, and delete operations."""
 
-from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import threading
 from typing import Any, TypeVar
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, contains_eager, joinedload, selectinload
 
 from config import get_settings
 from models import Bill, BillItem, Employee, EmployeeRole, Patient, Service, HospitalSetting, AuditLog, InvoiceSequence
@@ -16,6 +16,9 @@ from utils import calculate_bill, money
 
 
 ModelType = TypeVar("ModelType", Bill, BillItem, Employee, Patient, Service, HospitalSetting, AuditLog, InvoiceSequence)
+
+# The hospital's clock. India has no daylight saving time, so the offset is fixed.
+HOSPITAL_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
 
 PATIENT_FIELDS = {
     "patient_code",
@@ -84,6 +87,28 @@ def _with_pagination(
 ) -> Select[Any]:
     statement = statement.offset(offset)
     return statement.limit(limit) if limit is not None else statement
+
+
+def _count(db: Session, statement: Select[Any]) -> int:
+    return db.scalar(
+        statement.with_only_columns(func.count(), maintain_column_froms=True)
+    )
+
+
+def _today() -> date:
+    return datetime.now(HOSPITAL_TIMEZONE).date()
+
+
+def _start_of(day: date) -> datetime:
+    return datetime.combine(day, time.min, tzinfo=HOSPITAL_TIMEZONE)
+
+
+def _patient_matches(query: str):
+    return or_(
+        Patient.full_name.icontains(query, autoescape=True),
+        Patient.patient_code.icontains(query, autoescape=True),
+        Patient.phone.icontains(query, autoescape=True),
+    )
 
 
 # Patients
@@ -167,6 +192,16 @@ def get_all_patients(
         select(Patient).order_by(Patient.id), offset, limit
     )
     return list(db.scalars(statement).all())
+
+
+def search_patients(
+    db: Session, query: str, offset: int, limit: int
+) -> tuple[list[Patient], int]:
+    statement = select(Patient)
+    if query := query.strip():
+        statement = statement.where(_patient_matches(query))
+    page = _with_pagination(statement.order_by(Patient.id), offset, limit)
+    return list(db.scalars(page).all()), _count(db, statement)
 
 
 # Bills
@@ -284,10 +319,31 @@ def _already_saved_bill(
     return bill
 
 
+def _ensure_list_prices(
+    db: Session, calculated_items: Sequence[Mapping[str, Any]]
+) -> None:
+    prices = {
+        service.name.strip(): service.price for service in get_all_services(db)
+    }
+    for item in calculated_items:
+        name = item["service_name"]
+        if name not in prices:
+            raise ValueError(
+                f'"{name}" is not in the service list. Ask an admin to add it.'
+            )
+        if item["unit_price"] != prices[name]:
+            raise ValueError(
+                f'The price of "{name}" is {prices[name]}. Only an admin can '
+                "charge a different price. Check the total and save again."
+            )
+
+
 def create_bill(
     db: Session,
     values: Mapping[str, Any],
     items: Sequence[Mapping[str, Any]] | None = None,
+    *,
+    allow_custom_prices: bool = False,
 ) -> Bill:
     bill_values = _validated_values(values, BILL_CREATE_FIELDS)
     discount_percent = bill_values.pop("discount", Decimal("0.00"))
@@ -301,6 +357,8 @@ def create_bill(
 
     existing = _get_bill_by_request_key(db, request_key)
     if existing is None:
+        if not allow_custom_prices:
+            _ensure_list_prices(db, calculated_items)
         bill = Bill(
             invoice_number=_next_invoice_number(db),
             discount_percent=discount_percent,
@@ -346,6 +404,136 @@ def get_all_bills(
         limit,
     )
     return list(db.scalars(statement).all())
+
+
+# IDs rise with time and are always indexed, so they stand in for the date.
+_INVOICE_ORDER = (func.length(Bill.invoice_number), Bill.invoice_number)
+BILL_SORT_ORDERS = {
+    "date-desc": (Bill.id.desc(),),
+    "date-asc": (Bill.id,),
+    "invoice-asc": _INVOICE_ORDER,
+    "invoice-desc": tuple(column.desc() for column in _INVOICE_ORDER),
+    "total-asc": (Bill.grand_total, Bill.id),
+    "total-desc": (Bill.grand_total.desc(), Bill.id.desc()),
+}
+
+
+def search_bills(
+    db: Session,
+    *,
+    invoice: str = "",
+    patient: str = "",
+    day: date | None = None,
+    sort: str = "date-desc",
+    offset: int = 0,
+    limit: int,
+) -> tuple[list[Bill], int]:
+    statement = select(Bill).join(Bill.patient)
+    if invoice := invoice.strip():
+        statement = statement.where(
+            Bill.invoice_number.icontains(invoice, autoescape=True)
+        )
+    if patient := patient.strip():
+        statement = statement.where(_patient_matches(patient))
+    if day is not None:
+        statement = statement.where(
+            Bill.created_at >= _start_of(day),
+            Bill.created_at < _start_of(day) + timedelta(days=1),
+        )
+    page = _with_pagination(
+        statement.options(contains_eager(Bill.patient)).order_by(
+            *BILL_SORT_ORDERS[sort]
+        ),
+        offset,
+        limit,
+    )
+    return list(db.scalars(page).all()), _count(db, statement)
+
+
+def get_dashboard_summary(db: Session) -> dict[str, Any]:
+    today = _start_of(_today())
+    revenue, bill_count = db.execute(
+        select(func.coalesce(func.sum(Bill.grand_total), 0), func.count()).where(
+            Bill.created_at >= today, Bill.cancelled_at.is_(None)
+        )
+    ).one()
+    patient_count = db.scalar(
+        select(func.count()).select_from(Patient).where(Patient.created_at >= today)
+    )
+    recent_bills = db.scalars(
+        select(Bill)
+        .options(joinedload(Bill.patient))
+        .order_by(Bill.id.desc())
+        .limit(5)
+    ).all()
+    return {
+        "today_revenue": revenue,
+        "bills_today": bill_count,
+        "patients_today": patient_count,
+        "recent_bills": list(recent_bills),
+    }
+
+
+def get_report_summary(db: Session) -> dict[str, Any]:
+    """Revenue totals from bills that are not cancelled, in hospital time."""
+    today = _today()
+    week_start = today - timedelta(days=6)
+    month_starts = []
+    month = today.replace(day=1)
+    for _ in range(6):
+        month_starts.insert(0, month)
+        month = (month - timedelta(days=1)).replace(day=1)
+
+    active = Bill.cancelled_at.is_(None)
+    total, bill_count = db.execute(
+        select(func.coalesce(func.sum(Bill.grand_total), 0), func.count()).where(
+            active
+        )
+    ).one()
+
+    # A plain interval avoids depending on the database's time zone settings.
+    bill_day = func.date(
+        func.timezone("UTC", Bill.created_at)
+        + HOSPITAL_TIMEZONE.utcoffset(None)
+    ).label("bill_day")
+    first_day = min(month_starts[0], week_start)
+    by_day = {
+        day: revenue
+        for day, revenue in db.execute(
+            select(bill_day, func.sum(Bill.grand_total))
+            .where(active, Bill.created_at >= _start_of(first_day))
+            .group_by(bill_day)
+        )
+    }
+
+    def revenue_where(condition: Callable[[date], bool]) -> Decimal:
+        return sum(
+            (revenue for day, revenue in by_day.items() if condition(day)),
+            Decimal("0.00"),
+        )
+
+    monthly = [
+        {
+            "start": start,
+            "revenue": revenue_where(lambda day: day.replace(day=1) == start),
+        }
+        for start in month_starts
+    ]
+    return {
+        "today_revenue": by_day.get(today, Decimal("0.00")),
+        "weekly_revenue": revenue_where(lambda day: day >= week_start),
+        "monthly_revenue": monthly[-1]["revenue"],
+        "bill_count": bill_count,
+        "average_bill_value": money(total / bill_count) if bill_count else Decimal("0.00"),
+        "daily": [
+            {
+                "start": day,
+                "revenue": by_day.get(day, Decimal("0.00")),
+            }
+            for day in (week_start + timedelta(days=index) for index in range(7))
+        ],
+        "monthly": monthly,
+    }
 
 
 def update_bill(
@@ -512,3 +700,40 @@ def get_all_audit_logs(
         select(AuditLog).order_by(AuditLog.timestamp.desc()), offset, limit
     )
     return list(db.scalars(statement).all())
+
+
+def search_audit_logs(
+    db: Session,
+    *,
+    query: str = "",
+    action: str = "",
+    table: str = "",
+    offset: int = 0,
+    limit: int,
+) -> tuple[list[dict[str, Any]], int]:
+    statement = select(AuditLog, Employee.full_name).outerjoin(
+        Employee, Employee.id == AuditLog.employee_id
+    )
+    if query := query.strip():
+        matches = [
+            AuditLog.target_table.icontains(query, autoescape=True),
+            AuditLog.target_id.icontains(query, autoescape=True),
+            Employee.full_name.icontains(query, autoescape=True),
+        ]
+        if query.lower() in "system":
+            matches.append(AuditLog.employee_id.is_(None))
+        statement = statement.where(or_(*matches))
+    if action:
+        statement = statement.where(AuditLog.action == action)
+    if table:
+        statement = statement.where(AuditLog.target_table == table)
+
+    rows = db.execute(
+        _with_pagination(statement.order_by(AuditLog.id.desc()), offset, limit)
+    ).all()
+    columns = AuditLog.__table__.columns.keys()
+    items = [
+        {**{name: getattr(log, name) for name in columns}, "employee_name": name_}
+        for log, name_ in rows
+    ]
+    return items, _count(db, statement)

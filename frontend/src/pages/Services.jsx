@@ -185,9 +185,13 @@ function Services() {
       <header className="page-heading heading-row">
         <div>
           <h1>Services</h1>
-          <p>Manage list of available services and default pricing.</p>
+          <p>
+            {isAdmin
+              ? 'Manage list of available services and default pricing.'
+              : 'View available services and prices. Only an admin can change them.'}
+          </p>
         </div>
-        <Button onClick={openCreate}>Create service</Button>
+        {isAdmin && <Button onClick={openCreate}>Create service</Button>}
       </header>
 
       <section className="panel">
@@ -233,9 +237,11 @@ function Services() {
                       <td className="numeric">{currencyFormatter.format(Number(service.price))}</td>
                       <td>
                         <div className="table-actions">
-                          <Button variant="ghost" onClick={() => openEdit(service)}>Edit</Button>
                           {isAdmin && (
-                            <Button variant="danger-ghost" onClick={() => openDelete(service)}>Delete</Button>
+                            <>
+                              <Button variant="ghost" onClick={() => openEdit(service)}>Edit</Button>
+                              <Button variant="danger-ghost" onClick={() => openDelete(service)}>Delete</Button>
+                            </>
                           )}
                         </div>
                       </td>

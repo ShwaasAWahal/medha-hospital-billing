@@ -55,7 +55,9 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 
 # Running bcrypt even for an unknown username reduces timing-based user discovery.
-DUMMY_PASSWORD_HASH = hash_password("not-a-real-user-password")
+# This is the hash of a discarded random value. It is stored here because hashing
+# at startup would delay the first request after the server has been idle.
+DUMMY_PASSWORD_HASH = "$2b$12$/L0MNMiUrQZV8xHsP6Uxv.foptKR2zz7uzbM3MP0muYDDK/H7wft6"
 
 
 def authenticate_employee(db: Session, username: str, password: str) -> Employee | None:
