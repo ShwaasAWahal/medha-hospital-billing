@@ -1,18 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useOutletContext } from 'react-router-dom'
 import Button from '../components/Button.jsx'
 import Modal from '../components/Modal.jsx'
 import { ErrorState, LoadingState } from '../components/PageState.jsx'
 import Pagination from '../components/Pagination.jsx'
+import PatientPicker from '../components/PatientPicker.jsx'
 import PrintableInvoice from '../components/PrintableInvoice.jsx'
+import useDebouncedValue from '../hooks/useDebouncedValue.js'
+import usePagedList from '../hooks/usePagedList.js'
 import { getApiErrorMessage } from '../services/api.js'
 import {
   cancelBill,
   getBill,
-  getBills,
+  searchBills,
   updateBill,
 } from '../services/billService.js'
-import { getPatients } from '../services/patientService.js'
 import { getSettings } from '../services/settingService.js'
 
 const PAGE_SIZE = 8
@@ -25,41 +27,26 @@ const dateFormatter = new Intl.DateTimeFormat('en-IN', {
   timeStyle: 'short',
 })
 
-function localDateValue(value) {
-  const date = new Date(value)
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
-function BillEditForm({ bill, patients, isSaving, error, onCancel, onSubmit }) {
-  const [patientId, setPatientId] = useState(String(bill.patient_id))
+function BillEditForm({ bill, isSaving, error, onCancel, onSubmit }) {
+  const [patient, setPatient] = useState(bill.patient)
   const [discount, setDiscount] = useState(String(Number(bill.discount_percent)))
   const [paymentMode, setPaymentMode] = useState(bill.payment_mode)
+  const [paymentReference, setPaymentReference] = useState(bill.payment_reference ?? '')
   const paymentModes = ['Cash', 'Card', 'UPI']
 
   function handleSubmit(event) {
     event.preventDefault()
     onSubmit({
-      patient_id: Number(patientId),
+      patient_id: patient.id,
       discount: Number(discount) || 0,
       payment_mode: paymentMode,
+      payment_reference: paymentReference.trim(),
     })
   }
 
   return (
     <form className="form-stack" onSubmit={handleSubmit} aria-busy={isSaving}>
-      <label>
-        Patient
-        <select value={patientId} onChange={(event) => setPatientId(event.target.value)} disabled={isSaving} required>
-          {patients.map((patient) => (
-            <option key={patient.id} value={patient.id}>
-              {patient.patient_code} — {patient.full_name}
-            </option>
-          ))}
-        </select>
-      </label>
+      <PatientPicker selectedPatient={patient} onSelect={setPatient} disabled={isSaving} />
       <div className="form-grid">
         <label>
           Discount (%)
@@ -76,17 +63,32 @@ function BillEditForm({ bill, patients, isSaving, error, onCancel, onSubmit }) {
         </label>
         <label>
           Payment mode
-          <select value={paymentMode} onChange={(event) => setPaymentMode(event.target.value)} disabled={isSaving} required>
+          <select value={paymentMode} onChange={(event) => {
+            setPaymentMode(event.target.value)
+            setPaymentReference('')
+          }} disabled={isSaving} required>
             {!paymentModes.includes(paymentMode) && <option value={paymentMode}>{paymentMode}</option>}
             {paymentModes.map((mode) => <option key={mode} value={mode}>{mode}</option>)}
           </select>
         </label>
+        {paymentMode !== 'Cash' && (
+          <label className="full-width-field">
+            {paymentMode} reference number (optional)
+            <input
+              value={paymentReference}
+              onChange={(event) => setPaymentReference(event.target.value)}
+              maxLength="100"
+              autoComplete="off"
+              disabled={isSaving}
+            />
+          </label>
+        )}
       </div>
       <p className="form-note">Totals change only if you change the discount, using this bill's original tax rate. To correct services, cancel the bill and create a new one.</p>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="form-actions">
         <Button variant="secondary" onClick={onCancel} disabled={isSaving}>Cancel</Button>
-        <Button type="submit" disabled={isSaving}>{isSaving ? 'Saving…' : 'Save changes'}</Button>
+        <Button type="submit" disabled={isSaving || !patient}>{isSaving ? 'Saving…' : 'Save changes'}</Button>
       </div>
     </form>
   )
@@ -137,16 +139,11 @@ function Bills() {
   const navigate = useNavigate()
   const { employee } = useOutletContext()
   const isAdmin = employee?.role === 'Admin'
-  const [bills, setBills] = useState([])
-  const [patients, setPatients] = useState([])
-  const [hospitalSettings, setHospitalSettings] = useState(null)
   const [invoiceSearch, setInvoiceSearch] = useState('')
   const [patientSearch, setPatientSearch] = useState('')
   const [dateFilter, setDateFilter] = useState('')
   const [sortOrder, setSortOrder] = useState('date-desc')
   const [currentPage, setCurrentPage] = useState(1)
-  const [isLoading, setIsLoading] = useState(true)
-  const [loadError, setLoadError] = useState('')
   const [isViewOpen, setIsViewOpen] = useState(false)
   const [viewedBill, setViewedBill] = useState(null)
   const [isViewLoading, setIsViewLoading] = useState(false)
@@ -156,85 +153,42 @@ function Bills() {
   const [isCancelling, setIsCancelling] = useState(false)
   const [operationError, setOperationError] = useState('')
 
-  const loadData = useCallback(async () => {
-    setIsLoading(true)
-    setLoadError('')
-    try {
-      const [billData, patientData, settingsData] = await Promise.all([
-        getBills(),
-        getPatients(),
-        getSettings(),
-      ])
-      setBills(billData)
-      setPatients(patientData)
-      setHospitalSettings(settingsData)
-    } catch (error) {
-      setLoadError(getApiErrorMessage(error, 'Unable to load bills or settings.'))
-    } finally {
-      setIsLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    loadData()
-  }, [loadData])
+  const {
+    items: visibleBills,
+    total,
+    totalPages,
+    isLoading,
+    error: loadError,
+    reload,
+  } = usePagedList(
+    searchBills,
+    {
+      invoice: useDebouncedValue(invoiceSearch),
+      patient: useDebouncedValue(patientSearch),
+      day: dateFilter || undefined,
+      sort: sortOrder,
+    },
+    { page: currentPage, pageSize: PAGE_SIZE, errorMessage: 'Unable to load bills.' },
+  )
 
   // "Edit this bill" on the New bill page opens the edit window here.
   const editBillId = location.state?.editBillId
   useEffect(() => {
-    if (!editBillId || isLoading) return
-    const bill = bills.find((item) => item.id === editBillId)
-    if (bill) setEditingBill(bill)
-    navigate('/bills', { replace: true, state: null })
-  }, [bills, editBillId, isLoading, navigate])
-
-  const patientMap = useMemo(
-    () => new Map(patients.map((patient) => [patient.id, patient])),
-    [patients],
-  )
-
-  const filteredBills = useMemo(() => {
-    const invoiceQuery = invoiceSearch.trim().toLowerCase()
-    const patientQuery = patientSearch.trim().toLowerCase()
-    const result = bills.filter((bill) => {
-      const patient = patientMap.get(bill.patient_id)
-      const matchesInvoice = !invoiceQuery
-        || bill.invoice_number.toLowerCase().includes(invoiceQuery)
-      const matchesPatient = !patientQuery || [
-        patient?.full_name,
-        patient?.patient_code,
-        patient?.phone,
-      ].some((value) => value?.toLowerCase().includes(patientQuery))
-      const matchesDate = !dateFilter || localDateValue(bill.created_at) === dateFilter
-      return matchesInvoice && matchesPatient && matchesDate
-    })
-
-    return result.sort((first, second) => {
-      if (sortOrder === 'date-asc') {
-        return new Date(first.created_at) - new Date(second.created_at)
-      }
-      if (sortOrder === 'invoice-asc') {
-        return first.invoice_number.localeCompare(second.invoice_number, undefined, { numeric: true })
-      }
-      if (sortOrder === 'invoice-desc') {
-        return second.invoice_number.localeCompare(first.invoice_number, undefined, { numeric: true })
-      }
-      if (sortOrder === 'total-asc') {
-        return Number(first.grand_total) - Number(second.grand_total)
-      }
-      if (sortOrder === 'total-desc') {
-        return Number(second.grand_total) - Number(first.grand_total)
-      }
-      return new Date(second.created_at) - new Date(first.created_at)
-    })
-  }, [bills, dateFilter, invoiceSearch, patientMap, patientSearch, sortOrder])
-
-  const totalPages = Math.max(1, Math.ceil(filteredBills.length / PAGE_SIZE))
-  const safePage = Math.min(currentPage, totalPages)
-  const visibleBills = filteredBills.slice(
-    (safePage - 1) * PAGE_SIZE,
-    safePage * PAGE_SIZE,
-  )
+    if (!editBillId) return undefined
+    let isActive = true
+    getBill(editBillId)
+      .then((bill) => {
+        if (!isActive) return
+        setEditingBill(bill)
+        navigate('/bills', { replace: true, state: null })
+      })
+      .catch(() => {
+        // The bill can still be opened from the list.
+      })
+    return () => {
+      isActive = false
+    }
+  }, [editBillId, navigate])
 
   function updateFilter(setter, value) {
     setter(value)
@@ -247,7 +201,8 @@ function Bills() {
     setViewedBill(null)
     setOperationError('')
     try {
-      setViewedBill(await getBill(billId))
+      const [bill, settings] = await Promise.all([getBill(billId), getSettings()])
+      setViewedBill({ ...bill, settings })
     } catch (error) {
       setOperationError(getApiErrorMessage(error, 'Unable to load bill.'))
     } finally {
@@ -262,7 +217,7 @@ function Bills() {
       await updateBill(editingBill.id, values)
       setEditingBill(null)
       setCurrentPage(1)
-      await loadData()
+      await reload()
     } catch (error) {
       setOperationError(getApiErrorMessage(error, 'Unable to update bill.'))
     } finally {
@@ -276,7 +231,7 @@ function Bills() {
     try {
       await cancelBill(billToCancel.id, reason)
       setBillToCancel(null)
-      await loadData()
+      await reload()
     } catch (error) {
       setOperationError(getApiErrorMessage(error, 'Unable to cancel bill.'))
     } finally {
@@ -301,7 +256,7 @@ function Bills() {
               type="search"
               value={invoiceSearch}
               onChange={(event) => updateFilter(setInvoiceSearch, event.target.value)}
-              placeholder="Invoice number"
+              placeholder="Invoice or reference number"
             />
           </label>
           <label>
@@ -337,11 +292,11 @@ function Bills() {
         {isLoading ? (
           <LoadingState message="Loading bills…" />
         ) : loadError ? (
-          <ErrorState message={loadError} onRetry={loadData} />
+          <ErrorState message={loadError} onRetry={reload} />
         ) : (
           <>
             <div className="table-meta">
-              <span>{filteredBills.length} bills</span>
+              <span>{total} bills</span>
               {(invoiceSearch || patientSearch || dateFilter) && (
                 <Button
                   variant="ghost"
@@ -373,7 +328,7 @@ function Bills() {
                   {visibleBills.length === 0 ? (
                     <tr><td colSpan="7" className="empty-state">No bills found.</td></tr>
                   ) : visibleBills.map((bill) => {
-                    const patient = patientMap.get(bill.patient_id)
+                    const { patient } = bill
                     return (
                       <tr key={bill.id}>
                         <td>
@@ -381,12 +336,15 @@ function Bills() {
                           {bill.cancelled_at && <span className="cancelled-badge">Cancelled</span>}
                         </td>
                         <td>
-                          <span className="table-primary">{patient?.full_name || `Patient #${bill.patient_id}`}</span>
-                          {patient?.patient_code && <small>{patient.patient_code}</small>}
+                          <span className="table-primary">{patient.full_name}</span>
+                          <small>{patient.patient_code}</small>
                         </td>
-                        <td>{patient?.phone || '—'}</td>
+                        <td>{patient.phone || '—'}</td>
                         <td>{dateFormatter.format(new Date(bill.created_at))}</td>
-                        <td>{bill.payment_mode}</td>
+                        <td>
+                          <span className="table-primary">{bill.payment_mode}</span>
+                          {bill.payment_reference && <small>Ref: {bill.payment_reference}</small>}
+                        </td>
                         <td className="numeric"><strong>{currencyFormatter.format(Number(bill.grand_total))}</strong></td>
                         <td>
                           <div className="table-actions">
@@ -422,7 +380,7 @@ function Bills() {
               </table>
             </div>
             <Pagination
-              currentPage={safePage}
+              currentPage={currentPage}
               totalPages={totalPages}
               onPageChange={setCurrentPage}
               label="Bill table pagination"
@@ -445,7 +403,7 @@ function Bills() {
           <PrintableInvoice
             invoiceNumber={viewedBill.invoice_number}
             createdAt={viewedBill.created_at}
-            patient={patientMap.get(viewedBill.patient_id)}
+            patient={viewedBill.patient}
             items={viewedBill.items}
             subtotal={Number(viewedBill.subtotal)}
             discount={Number(viewedBill.discount)}
@@ -453,12 +411,13 @@ function Bills() {
             taxRate={Number(viewedBill.tax_rate)}
             grandTotal={Number(viewedBill.grand_total)}
             paymentMode={viewedBill.payment_mode}
+            paymentReference={viewedBill.payment_reference}
             cancelledAt={viewedBill.cancelled_at}
             cancellationReason={viewedBill.cancellation_reason}
             canPrint
             onPrint={() => window.print()}
             employeeName={viewedBill?.employee?.full_name}
-            hospitalSettings={hospitalSettings}
+            hospitalSettings={viewedBill.settings}
           />
         )}
       </Modal>
@@ -474,7 +433,6 @@ function Bills() {
           <BillEditForm
             key={editingBill.id}
             bill={editingBill}
-            patients={patients}
             isSaving={isSaving}
             error={operationError}
             onCancel={() => setEditingBill(null)}

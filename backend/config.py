@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     jwt_secret_key: str = Field(min_length=32)
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
+    remember_me_days: int = Field(default=7, ge=1)
     tax_rate_percent: Decimal = Field(default=Decimal("18.00"), ge=0)
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,file://,null,https://medha-hospital-billing-frontend.vercel.app"
     initial_admin_username: str | None = None

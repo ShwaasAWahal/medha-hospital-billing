@@ -14,7 +14,7 @@ import {
 import { Bar, Line } from 'react-chartjs-2'
 import { ErrorState, LoadingState } from '../components/PageState.jsx'
 import { getApiErrorMessage } from '../services/api.js'
-import { getBills } from '../services/billService.js'
+import { getReportSummary } from '../services/reportService.js'
 
 ChartJS.register(
   CategoryScale,
@@ -41,19 +41,10 @@ const monthFormatter = new Intl.DateTimeFormat('en-IN', {
   year: 'numeric',
 })
 
-function startOfDay(value) {
-  const date = new Date(value)
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate())
-}
-
-function dayKey(value) {
-  const date = new Date(value)
-  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
-}
-
-function monthKey(value) {
-  const date = new Date(value)
-  return `${date.getFullYear()}-${date.getMonth()}`
+// Turns "2026-12-28" into that calendar day, whatever this computer's time zone.
+function parseDay(value) {
+  const [year, month, day] = value.split('-').map(Number)
+  return new Date(year, month - 1, day)
 }
 
 const chartOptions = {
@@ -93,7 +84,7 @@ const chartOptions = {
 
 function Reports() {
   const { employee: currentUser } = useOutletContext()
-  const [bills, setBills] = useState([])
+  const [report, setReport] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -102,8 +93,7 @@ function Reports() {
     setIsLoading(true)
     setError('')
     try {
-      const allBills = await getBills()
-      setBills(allBills.filter((bill) => !bill.cancelled_at))
+      setReport(await getReportSummary())
     } catch (requestError) {
       setError(getApiErrorMessage(requestError, 'Unable to load report data.'))
     } finally {
@@ -117,80 +107,30 @@ function Reports() {
     }
   }, [loadReports, currentUser])
 
-  const report = useMemo(() => {
-    const today = startOfDay(new Date())
-    const weekStart = new Date(today)
-    weekStart.setDate(weekStart.getDate() - 6)
-    const monthStart = new Date(today.getFullYear(), today.getMonth(), 1)
-
-    const totalValue = bills.reduce(
-      (sum, bill) => sum + Number(bill.grand_total),
-      0,
-    )
-    const todayRevenue = bills
-      .filter((bill) => new Date(bill.created_at) >= today)
-      .reduce((sum, bill) => sum + Number(bill.grand_total), 0)
-    const weeklyRevenue = bills
-      .filter((bill) => new Date(bill.created_at) >= weekStart)
-      .reduce((sum, bill) => sum + Number(bill.grand_total), 0)
-    const monthlyRevenue = bills
-      .filter((bill) => new Date(bill.created_at) >= monthStart)
-      .reduce((sum, bill) => sum + Number(bill.grand_total), 0)
-
-    const days = Array.from({ length: 7 }, (_, index) => {
-      const date = new Date(weekStart)
-      date.setDate(date.getDate() + index)
-      return date
-    })
-    const dailyRevenue = new Map(days.map((day) => [dayKey(day), 0]))
-    bills.forEach((bill) => {
-      const key = dayKey(bill.created_at)
-      if (dailyRevenue.has(key)) {
-        dailyRevenue.set(key, dailyRevenue.get(key) + Number(bill.grand_total))
-      }
-    })
-
-    const months = Array.from({ length: 6 }, (_, index) => (
-      new Date(today.getFullYear(), today.getMonth() - 5 + index, 1)
-    ))
-    const monthlyTotals = new Map(months.map((month) => [monthKey(month), 0]))
-    bills.forEach((bill) => {
-      const key = monthKey(bill.created_at)
-      if (monthlyTotals.has(key)) {
-        monthlyTotals.set(key, monthlyTotals.get(key) + Number(bill.grand_total))
-      }
-    })
-
-    return {
-      todayRevenue,
-      weeklyRevenue,
-      monthlyRevenue,
-      billCount: bills.length,
-      averageBillValue: bills.length ? totalValue / bills.length : 0,
-      dailyChart: {
-        labels: days.map((day) => dayFormatter.format(day)),
-        datasets: [{
-          label: 'Revenue',
-          data: days.map((day) => dailyRevenue.get(dayKey(day))),
-          backgroundColor: '#176b62',
-          borderRadius: 6,
-        }],
-      },
-      monthlyChart: {
-        labels: months.map((month) => monthFormatter.format(month)),
-        datasets: [{
-          label: 'Revenue',
-          data: months.map((month) => monthlyTotals.get(monthKey(month))),
-          borderColor: '#1d4f7a',
-          backgroundColor: 'rgb(29 79 122 / 12%)',
-          pointBackgroundColor: '#1d4f7a',
-          pointRadius: 4,
-          tension: 0.3,
-          fill: true,
-        }],
-      },
-    }
-  }, [bills])
+  const charts = useMemo(() => report && ({
+    daily: {
+      labels: report.daily.map((point) => dayFormatter.format(parseDay(point.start))),
+      datasets: [{
+        label: 'Revenue',
+        data: report.daily.map((point) => Number(point.revenue)),
+        backgroundColor: '#176b62',
+        borderRadius: 6,
+      }],
+    },
+    monthly: {
+      labels: report.monthly.map((point) => monthFormatter.format(parseDay(point.start))),
+      datasets: [{
+        label: 'Revenue',
+        data: report.monthly.map((point) => Number(point.revenue)),
+        borderColor: '#1d4f7a',
+        backgroundColor: 'rgb(29 79 122 / 12%)',
+        pointBackgroundColor: '#1d4f7a',
+        pointRadius: 4,
+        tension: 0.3,
+        fill: true,
+      }],
+    },
+  }), [report])
 
   if (!currentUser || currentUser.role !== 'Admin') {
     return <Navigate to="/dashboard" replace />
@@ -205,11 +145,11 @@ function Reports() {
   }
 
   const cards = [
-    { label: "Today's revenue", value: currencyFormatter.format(report.todayRevenue) },
-    { label: 'Last 7 days', value: currencyFormatter.format(report.weeklyRevenue) },
-    { label: 'This month', value: currencyFormatter.format(report.monthlyRevenue) },
-    { label: 'Number of bills', value: report.billCount.toLocaleString('en-IN') },
-    { label: 'Average bill value', value: currencyFormatter.format(report.averageBillValue) },
+    { label: "Today's revenue", value: currencyFormatter.format(Number(report.today_revenue)) },
+    { label: 'Last 7 days', value: currencyFormatter.format(Number(report.weekly_revenue)) },
+    { label: 'This month', value: currencyFormatter.format(Number(report.monthly_revenue)) },
+    { label: 'Number of bills', value: report.bill_count.toLocaleString('en-IN') },
+    { label: 'Average bill value', value: currencyFormatter.format(Number(report.average_bill_value)) },
   ]
 
   return (
@@ -234,7 +174,7 @@ function Reports() {
           </div>
           <div className="chart-container">
             <Bar
-              data={report.dailyChart}
+              data={charts.daily}
               options={chartOptions}
               role="img"
               aria-label="Daily revenue for the last seven days"
@@ -248,7 +188,7 @@ function Reports() {
           </div>
           <div className="chart-container">
             <Line
-              data={report.monthlyChart}
+              data={charts.monthly}
               options={chartOptions}
               role="img"
               aria-label="Monthly revenue for the last six months"

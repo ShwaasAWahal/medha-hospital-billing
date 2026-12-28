@@ -1,4 +1,20 @@
+import { useState } from 'react'
 import Button from './Button.jsx'
+
+const PRINT_SIZE_KEY = 'hospital_billing_invoice_print_size'
+const PRINT_SIZES = [
+  { value: 'small', label: 'Small', scale: 1 },
+  { value: 'medium', label: 'Medium', scale: 1.4 },
+  { value: 'large', label: 'Large', scale: 1.7 },
+  { value: 'extra-large', label: 'Extra large', scale: 2 },
+]
+const DEFAULT_PRINT_SIZE = PRINT_SIZES[1]
+
+// Remembered on this computer, because it depends on the printer and paper.
+function savedPrintSize() {
+  const saved = window.localStorage.getItem(PRINT_SIZE_KEY)
+  return PRINT_SIZES.find((size) => size.value === saved) ?? DEFAULT_PRINT_SIZE
+}
 
 function formatJustDate(dateString) {
   if (!dateString) return '—'
@@ -21,6 +37,7 @@ function PrintableInvoice({
   taxRate,
   grandTotal,
   paymentMode,
+  paymentReference,
   canPrint,
   onPrint,
   hospitalSettings,
@@ -28,6 +45,13 @@ function PrintableInvoice({
   cancellationReason,
 }) {
   const netAmount = subtotal - discount
+  const [printSize, setPrintSize] = useState(savedPrintSize)
+
+  function changePrintSize(event) {
+    const size = PRINT_SIZES.find((option) => option.value === event.target.value)
+    setPrintSize(size)
+    window.localStorage.setItem(PRINT_SIZE_KEY, size.value)
+  }
 
   const hospitalName = hospitalSettings?.name || import.meta.env.VITE_HOSPITAL_NAME || 'MEDHA HOSPITAL'
   const hospitalAddress = hospitalSettings
@@ -57,7 +81,8 @@ function PrintableInvoice({
           .invoice-sheet.legacy-print-layout {
             min-height: auto !important;
             height: auto !important;
-            padding: 5mm 10mm !important;
+            padding: 0 !important;
+            zoom: var(--invoice-print-scale);
           }
         }
         
@@ -117,6 +142,7 @@ function PrintableInvoice({
         }
         
         .info-table-grid td.lbl {
+          white-space: nowrap !important;
           font-weight: bold !important;
           width: 15% !important;
         }
@@ -221,10 +247,24 @@ function PrintableInvoice({
 
       <div className="invoice-toolbar no-print">
         <span>{canPrint ? 'Invoice ready to print' : 'Save the bill to enable printing'}</span>
-        <Button onClick={onPrint} disabled={!canPrint}>Print invoice</Button>
+        <div className="invoice-print-controls">
+          <label>
+            Print size
+            <select value={printSize.value} onChange={changePrintSize}>
+              {PRINT_SIZES.map((size) => (
+                <option key={size.value} value={size.value}>{size.label}</option>
+              ))}
+            </select>
+          </label>
+          <Button onClick={onPrint} disabled={!canPrint}>Print invoice</Button>
+        </div>
       </div>
 
-      <article className="invoice-sheet legacy-print-layout" aria-label="Printable hospital invoice">
+      <article
+        className="invoice-sheet legacy-print-layout"
+        style={{ '--invoice-print-scale': printSize.scale }}
+        aria-label="Printable hospital invoice"
+      >
         <header className="invoice-header-legacy">
           <div className="hospital-info-legacy">
             <h2>{hospitalName}</h2>
@@ -331,6 +371,7 @@ function PrintableInvoice({
           <div className="footer-left">
             <div className="payment-mode-legacy">
               Mode of Payment: {paymentMode ? paymentMode.toUpperCase() : 'CASH'}
+              {paymentReference && <><br />Ref No: {paymentReference}</>}
             </div>
           </div>
         </footer>

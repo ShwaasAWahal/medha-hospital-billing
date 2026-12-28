@@ -781,6 +781,7 @@ th {
 
 .invoice-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -1246,27 +1247,51 @@ th {
   margin: 0;
 }
 
+.invoice-print-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.invoice-print-controls label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.invoice-print-controls select {
+  width: auto;
+}
+
+@page {
+  margin: 10mm;
+}
+
 @media print {
+  html,
   body {
     background: #fff;
   }
 
-  body * {
-    visibility: hidden;
+  /* Remove everything except the invoice and the elements around it. */
+  body *:not(:has(.printable-invoice), .printable-invoice, .printable-invoice *) {
+    display: none !important;
   }
 
-  .printable-invoice,
-  .printable-invoice * {
-    visibility: visible;
-  }
-
-  .printable-invoice {
-    position: absolute;
-    inset: 0;
-    width: 210mm;
-    min-height: 297mm;
-    padding: 10mm;
-    background: #fff;
+  /* Let those outer elements (page layout, pop-up window) flow normally, so the
+     invoice starts at the top and can continue on further pages. */
+  body *:has(.printable-invoice) {
+    display: block !important;
+    place-items: normal !important;
+    position: static !important;
+    width: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: none !important;
+    box-shadow: none !important;
   }
 
   .no-print {
@@ -1274,17 +1299,12 @@ th {
   }
 
   .invoice-sheet {
-    min-height: 277mm;
-    border: 0;
-    border-radius: 0;
-    box-shadow: none;
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;
   }
 
-  .invoice-items tr,
-  .invoice-summary,
-  .invoice-footer {
+  .invoice-sheet tr,
+  .invoice-sheet footer {
     break-inside: avoid;
   }
 }

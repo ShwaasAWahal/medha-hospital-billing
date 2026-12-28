@@ -8,6 +8,7 @@ export function getAccessToken() {
 
 export function setAccessToken(token, remember = false) {
   if (!token) throw new Error('An access token is required')
+  clearAccessToken()
   if (remember) {
     window.localStorage.setItem(TOKEN_KEY, token)
   } else {
@@ -39,7 +40,8 @@ export function getApiErrorMessage(error, fallbackMessage) {
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || 'http://localhost:8000',
-  timeout: 15000,
+  // Leaves room for the server to wake up after being idle.
+  timeout: 30000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -73,6 +75,11 @@ api.interceptors.response.use(
     return Promise.reject(error)
   },
 )
+
+// Starts an idle server early. Failures are ignored: real requests report them.
+export function wakeServer() {
+  api.get('/health').catch(() => {})
+}
 
 export async function requestData(config) {
   const response = await api.request(config)

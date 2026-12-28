@@ -13,7 +13,7 @@ export class InvalidCredentialsError extends Error {
 }
 
 export async function login(username, password, remember = false) {
-  const credentials = new URLSearchParams({ username, password })
+  const credentials = new URLSearchParams({ username, password, remember })
   try {
     const response = await api.post('/login', credentials, {
       headers: {

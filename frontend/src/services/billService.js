@@ -1,7 +1,7 @@
 import { requestData } from './api.js'
 
-export async function getBills() {
-  return requestData({ method: 'get', url: '/bills' })
+export async function searchBills(params) {
+  return requestData({ method: 'get', url: '/bills/search', params })
 }
 
 export async function getBill(billId) {

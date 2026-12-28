@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom'
 import Navbar from './components/Navbar.jsx'
 import { ErrorState, LoadingState } from './components/PageState.jsx'
@@ -9,12 +9,14 @@ import Employees from './pages/Employee.jsx'
 import Login from './pages/Login.jsx'
 import NewBill from './pages/NewBill.jsx'
 import Patients from './pages/Patients.jsx'
-import Reports from './pages/Reports.jsx'
 import Services from './pages/Services.jsx'
 import Settings from './pages/Settings.jsx'
 import AuditLogs from './pages/AuditLogs.jsx'
 import { getDashboard, isAuthenticated, logout } from './services/authService.js'
 import { getApiErrorMessage } from './services/api.js'
+
+// Loaded on demand, because the chart library is large and only used here.
+const Reports = lazy(() => import('./pages/Reports.jsx'))
 
 function AppLayout() {
   const navigate = useNavigate()
@@ -53,7 +55,9 @@ function AppLayout() {
       <div className="app-content">
         <Navbar employee={employee} onLogout={handleLogout} />
         <main className="page-content">
-          <Outlet context={{ employee }} />
+          <Suspense fallback={<LoadingState message="Loading page…" />}>
+            <Outlet context={{ employee }} />
+          </Suspense>
         </main>
       </div>
     </div>

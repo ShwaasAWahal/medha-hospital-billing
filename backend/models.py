@@ -72,6 +72,8 @@ class Bill(Base):
     tax: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"))
     grand_total: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     payment_mode: Mapped[str] = mapped_column(String(50))
+    # Reference number of a UPI or card payment, typed in by staff.
+    payment_reference: Mapped[str | None] = mapped_column(String(100))
     # The percentages used when the bill was made. NULL on bills older than
     # these columns; read them through the effective_* properties below.
     discount_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))

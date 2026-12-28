@@ -15,6 +15,9 @@ engine = create_engine(
     pool_size=10,
     max_overflow=5,
     pool_pre_ping=True,
+    # Supabase's transaction pooler (port 6543) can hand each transaction to a
+    # different connection, where prepared statements would not exist.
+    connect_args={"prepare_threshold": None},
 )
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 

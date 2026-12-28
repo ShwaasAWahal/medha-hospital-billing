@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Button from '../components/Button.jsx'
-import { getApiErrorMessage } from '../services/api.js'
+import { getApiErrorMessage, wakeServer } from '../services/api.js'
 import { InvalidCredentialsError, login } from '../services/authService.js'
 
 function Login() {
@@ -11,6 +11,10 @@ function Login() {
   const [rememberMe, setRememberMe] = useState(false)
   const [error, setError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
+
+  useEffect(() => {
+    wakeServer()
+  }, [])
 
   async function handleSubmit(event) {
     event.preventDefault()
@@ -75,7 +79,7 @@ function Login() {
               onChange={(event) => setRememberMe(event.target.checked)}
               disabled={isLoading}
             />
-            Remember me
+            Remember me for 7 days on this computer
           </label>
           {error && <p className="form-error" role="alert">{error}</p>}
           <Button type="submit" className="button-block" disabled={isLoading}>
