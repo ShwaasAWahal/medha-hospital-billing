@@ -1,7 +1,10 @@
 """FastAPI application entry point."""
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
+from alembic import command
+from alembic.config import Config
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -9,7 +12,7 @@ import crud
 from auth import hash_password
 from config import get_settings
 from sqlalchemy.orm import Session
-from database import Base, SessionLocal, engine
+from database import SessionLocal
 from models import EmployeeRole
 from routes import router
 import audit
@@ -42,7 +45,8 @@ def initialize_settings(db: Session) -> None:
 
 
 def initialize_database() -> None:
-    Base.metadata.create_all(bind=engine)
+    # Creates missing tables and columns; does nothing if already up to date.
+    command.upgrade(Config(Path(__file__).with_name("alembic.ini")), "head")
 
     with SessionLocal() as db:
         initialize_settings(db)
@@ -51,10 +55,9 @@ def initialize_database() -> None:
         return
 
     with SessionLocal() as db:
-        existing_employee = crud.get_employee_by_username(
-            db, settings.initial_admin_username
-        )
-        if existing_employee is None:
+        # Only for first-time setup. Checking for the username instead would
+        # recreate this account after an admin renamed or deleted it.
+        if not crud.get_all_employees(db, limit=1):
             crud.create_employee(
                 db,
                 {

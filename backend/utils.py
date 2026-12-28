@@ -12,6 +12,23 @@ def money(value: Decimal | int | str) -> Decimal:
     return Decimal(value).quantize(MONEY_QUANTUM, rounding=ROUND_HALF_UP)
 
 
+def infer_percent(amount: Decimal, base: Decimal) -> Decimal | None:
+    """Work out the percentage of ``base`` that was rounded to ``amount``.
+
+    Used for bills saved before percentages were stored. The simplest value
+    that reproduces the amount is chosen, so 7.09 on 39.37 gives 18, not 18.01.
+    """
+    if base <= 0:
+        return None
+    exact = amount / base * Decimal("100")
+    percent = exact
+    for quantum in (Decimal("1"), Decimal("0.1"), Decimal("0.01")):
+        percent = exact.quantize(quantum, rounding=ROUND_HALF_UP)
+        if money(base * percent / Decimal("100")) == amount:
+            break
+    return percent
+
+
 def calculate_bill(
     items: Sequence[Mapping[str, Any]],
     discount: Decimal,

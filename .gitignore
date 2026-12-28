@@ -39,3 +39,6 @@ Thumbs.db
 codex.txt
 agents/
 *.txt
+
+# Markdown files (review notes, docs)
+*.md

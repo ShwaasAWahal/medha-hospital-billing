@@ -18,7 +18,10 @@ function BillTable({ bills = [] }) {
             </tr>
           ) : bills.map((bill) => (
             <tr key={bill.id}>
-              <td>{bill.invoiceNumber}</td>
+              <td>
+                {bill.invoiceNumber}
+                {bill.isCancelled && <span className="cancelled-badge">Cancelled</span>}
+              </td>
               <td>{bill.patientName}</td>
               <td>{bill.date}</td>
               <td>{bill.paymentMode}</td>

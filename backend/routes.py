@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from typing import Annotated, TypeVar
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -17,8 +17,10 @@ from auth import (
     require_roles,
 )
 from database import get_db
+from login_limit import WINDOW, clear_attempts, get_client_ip, register_attempt
 from models import Employee, EmployeeRole
 from schemas import (
+    BillCancel,
     BillCreate,
     BillResponse,
     BillUpdate,
@@ -81,9 +83,22 @@ def _hash_password(password: str) -> str:
 
 @router.post("/login", response_model=Token, tags=["authentication"])
 def login(
+    request: Request,
     form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
     db: Annotated[Session, Depends(get_db)],
 ) -> Token:
+    client_ip = get_client_ip(request)
+    if not register_attempt(db, form_data.username, client_ip):
+        window_seconds = int(WINDOW.total_seconds())
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                "Too many failed login attempts. "
+                f"Please try again in {window_seconds // 60} minutes."
+            ),
+            headers={"Retry-After": str(window_seconds)},
+        )
+
     employee = authenticate_employee(db, form_data.username, form_data.password)
     if employee is None:
         raise HTTPException(
@@ -91,6 +106,7 @@ def login(
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    clear_attempts(db, form_data.username, client_ip)
     return Token(access_token=create_access_token(employee))
 
 
@@ -238,18 +254,21 @@ def update_bill(
     return refreshed_bill
 
 
-@router.delete(
-    "/bills/{bill_id}", response_model=MessageResponse, tags=["bills"]
+@router.post(
+    "/bills/{bill_id}/cancel", response_model=BillResponse, tags=["bills"]
 )
-def delete_bill(
+def cancel_bill(
     bill_id: int,
+    payload: BillCancel,
     db: Annotated[Session, Depends(get_db)],
-    _current_employee: AdminEmployee,
-) -> MessageResponse:
-    deleted = _write(lambda: crud.delete_bill(db, bill_id))
-    if not deleted:
+    current_employee: AdminEmployee,
+) -> BillResponse:
+    bill = _write(
+        lambda: crud.cancel_bill(db, bill_id, current_employee.id, payload.reason)
+    )
+    if bill is None:
         raise HTTPException(status_code=404, detail="Bill not found")
-    return MessageResponse(message="Bill deleted")
+    return bill
 
 
 # Employees (Admin only)

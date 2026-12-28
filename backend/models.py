@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import Enum as PyEnum
 
@@ -10,6 +10,7 @@ from sqlalchemy import DateTime, Enum, ForeignKey, Integer, Numeric, String, Tex
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database import Base
+from utils import infer_percent
 
 
 class EmployeeRole(str, PyEnum):
@@ -35,7 +36,9 @@ class Employee(Base):
         DateTime(timezone=True), server_default=func.now()
     )
 
-    bills: Mapped[list[Bill]] = relationship(back_populates="employee")
+    bills: Mapped[list[Bill]] = relationship(
+        back_populates="employee", foreign_keys="Bill.employee_id"
+    )
 
 
 class Patient(Base):
@@ -69,15 +72,48 @@ class Bill(Base):
     tax: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"))
     grand_total: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     payment_mode: Mapped[str] = mapped_column(String(50))
+    # The percentages used when the bill was made. NULL on bills older than
+    # these columns; read them through the effective_* properties below.
+    discount_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    tax_rate: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    # Sent by the client so that retrying a save cannot create a second bill.
+    request_key: Mapped[str | None] = mapped_column(
+        String(64), unique=True, index=True
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_by_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"))
+    cancellation_reason: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
 
     patient: Mapped[Patient] = relationship(back_populates="bills")
-    employee: Mapped[Employee] = relationship(back_populates="bills")
+    employee: Mapped[Employee] = relationship(
+        back_populates="bills", foreign_keys=[employee_id]
+    )
+    cancelled_by: Mapped[Employee | None] = relationship(
+        foreign_keys=[cancelled_by_id]
+    )
     items: Mapped[list[BillItem]] = relationship(
         back_populates="bill", cascade="all, delete-orphan"
     )
+
+    @property
+    def effective_discount_percent(self) -> Decimal:
+        if self.discount_percent is not None:
+            return self.discount_percent
+        return infer_percent(self.discount, self.subtotal) or Decimal("0")
+
+    @property
+    def effective_tax_rate(self) -> Decimal | None:
+        """The bill's tax rate, or None if an old bill does not reveal it."""
+        if self.tax_rate is not None:
+            return self.tax_rate
+        return infer_percent(self.tax, self.subtotal - self.discount)
+
+    @property
+    def cancelled_by_name(self) -> str | None:
+        return self.cancelled_by.full_name if self.cancelled_by else None
 
 
 class BillItem(Base):
@@ -132,6 +168,19 @@ class InvoiceSequence(Base):
     next_value: Mapped[int] = mapped_column(Integer, default=1)
 
 
+class LoginAttempt(Base):
+    """A failed (or in-progress) login, used to limit password guessing."""
+
+    __tablename__ = "login_attempts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(100), index=True)
+    ip_address: Mapped[str] = mapped_column(String(64), index=True)
+    attempted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True
+    )
+
+
 __all__ = [
     "Base",
     "Bill",
@@ -143,4 +192,5 @@ __all__ = [
     "HospitalSetting",
     "AuditLog",
     "InvoiceSequence",
+    "LoginAttempt",
 ]

@@ -31,10 +31,14 @@ function BillForm({
   isSaving,
   error,
   onSubmit,
+  onStartNewBill,
+  onEditSavedBill,
   onPrint,
   employeeName,
   hospitalSettings,
 }) {
+  // A saved bill is changed from the Bills page, never by saving this form again.
+  const isLocked = isSaving || Boolean(savedBill)
   const previewServices = savedBill
     ? savedBill.items.map((item) => ({
       id: item.id,
@@ -65,7 +69,7 @@ function BillForm({
                 <strong>{selectedPatient.full_name}</strong>
                 <span>{selectedPatient.patient_code} · {selectedPatient.phone || 'No phone'}</span>
               </div>
-              <Button variant="ghost" onClick={() => onSelectPatient(null)}>Change</Button>
+              <Button variant="ghost" onClick={() => onSelectPatient(null)} disabled={isLocked}>Change</Button>
             </div>
           ) : (
             <div className="patient-picker">
@@ -107,7 +111,7 @@ function BillForm({
         <section className="form-section">
           <div className="section-heading">
             <h2>Services</h2>
-            <Button variant="secondary" onClick={onAddService}>Add service</Button>
+            <Button variant="secondary" onClick={onAddService} disabled={isLocked}>Add service</Button>
           </div>
           <div className="service-list">
             {services.map((service, index) => (
@@ -124,7 +128,7 @@ function BillForm({
                         onServiceChange(service.id, 'unit_price', String(selected.price))
                       }
                     }}
-                    disabled={isSaving}
+                    disabled={isLocked}
                     required
                   >
                     <option value="" disabled>Select service</option>
@@ -148,7 +152,7 @@ function BillForm({
                     step="1"
                     value={service.quantity}
                     onChange={(event) => onServiceChange(service.id, 'quantity', event.target.value)}
-                    disabled={isSaving}
+                    disabled={isLocked}
                     required
                   />
                 </label>
@@ -161,7 +165,7 @@ function BillForm({
                     value={service.unit_price}
                     onChange={(event) => onServiceChange(service.id, 'unit_price', event.target.value)}
                     placeholder="0.00"
-                    disabled={isSaving}
+                    disabled={isLocked}
                     required
                   />
                 </label>
@@ -172,7 +176,7 @@ function BillForm({
                 <Button
                   variant="danger-ghost"
                   onClick={() => onRemoveService(service.id)}
-                  disabled={services.length === 1 || isSaving}
+                  disabled={services.length === 1 || isLocked}
                   aria-label={`Remove service ${index + 1}`}
                 >
                   Remove
@@ -195,12 +199,12 @@ function BillForm({
                 value={discount}
                 onChange={onDiscountChange}
                 placeholder="0.0"
-                disabled={isSaving}
+                disabled={isLocked}
               />
             </label>
             <label>
               Payment mode
-              <select value={paymentMode} onChange={onPaymentModeChange} disabled={isSaving} required>
+              <select value={paymentMode} onChange={onPaymentModeChange} disabled={isLocked} required>
                 <option value="" disabled>Select payment mode</option>
                 <option value="Cash">Cash</option>
                 <option value="Card">Card</option>
@@ -217,14 +221,21 @@ function BillForm({
           </p>
         )}
         <div className="form-actions">
-          <Button type="submit" disabled={isSaving || Boolean(savedBill)}>
-            {isSaving ? (
-              <>
-                <span className="spinner" aria-hidden="true" />
-                Saving…
-              </>
-            ) : savedBill ? 'Bill saved' : 'Save bill'}
-          </Button>
+          {savedBill ? (
+            <>
+              <Button key="edit" variant="secondary" onClick={onEditSavedBill}>Edit this bill</Button>
+              <Button key="new" onClick={onStartNewBill}>New bill</Button>
+            </>
+          ) : (
+            <Button key="save" type="submit" disabled={isSaving}>
+              {isSaving ? (
+                <>
+                  <span className="spinner" aria-hidden="true" />
+                  Saving…
+                </>
+              ) : 'Save bill'}
+            </Button>
+          )}
         </div>
       </form>
 

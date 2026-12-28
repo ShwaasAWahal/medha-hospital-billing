@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useLocation, useOutletContext } from 'react-router-dom'
+import { useLocation, useNavigate, useOutletContext } from 'react-router-dom'
 import BillForm from '../components/BillForm.jsx'
 import { getApiErrorMessage } from '../services/api.js'
 import { createBill } from '../services/billService.js'
@@ -23,12 +23,20 @@ function createServiceRow() {
   }
 }
 
+// Identifies one bill across save attempts, so a retry cannot save it twice.
+// crypto.randomUUID() is avoided because it is missing on plain-HTTP sites.
+function createRequestKey() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
 function roundMoney(value) {
   return Math.round((value + Number.EPSILON) * 100) / 100
 }
 
 function NewBill() {
   const location = useLocation()
+  const navigate = useNavigate()
   const { employee } = useOutletContext()
   const [patients, setPatients] = useState([])
   const [patientSearch, setPatientSearch] = useState('')
@@ -51,6 +59,7 @@ function NewBill() {
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [savedBill, setSavedBill] = useState(null)
+  const [requestKey, setRequestKey] = useState(createRequestKey)
 
   const loadPatients = useCallback(async () => {
     setIsPatientLoading(true)
@@ -105,32 +114,38 @@ function NewBill() {
     }
   }, [discount, services, hospitalSettings])
 
-  function markDraft() {
-    setSavedBill(null)
+  function startNewBill() {
+    setSelectedPatient(null)
+    setPatientSearch('')
+    setServices([createServiceRow()])
+    setDiscount('0')
+    setPaymentMode('')
     setSaveError('')
+    setSavedBill(null)
+    setRequestKey(createRequestKey())
   }
 
   function selectPatient(patient) {
     setSelectedPatient(patient)
     setPatientSearch('')
-    markDraft()
+    setSaveError('')
   }
 
   function changeService(serviceId, field, value) {
     setServices((current) => current.map((service) => (
       service.id === serviceId ? { ...service, [field]: value } : service
     )))
-    markDraft()
+    setSaveError('')
   }
 
   function addService() {
     setServices((current) => [...current, createServiceRow()])
-    markDraft()
+    setSaveError('')
   }
 
   function removeService(serviceId) {
     setServices((current) => current.filter((service) => service.id !== serviceId))
-    markDraft()
+    setSaveError('')
   }
 
   function validateDraft() {
@@ -154,6 +169,7 @@ function NewBill() {
 
   async function saveBill(event) {
     event.preventDefault()
+    if (savedBill) return
     const validationError = validateDraft()
     if (validationError) {
       setSaveError(validationError)
@@ -167,6 +183,7 @@ function NewBill() {
         patient_id: selectedPatient.id,
         discount: Number(discount) || 0,
         payment_mode: paymentMode,
+        request_key: requestKey,
         items: services.map((service) => ({
           service_name: service.service_name.trim(),
           quantity: Number(service.quantity),
@@ -204,19 +221,21 @@ function NewBill() {
         discount={discount}
         onDiscountChange={(event) => {
           setDiscount(event.target.value)
-          markDraft()
+          setSaveError('')
         }}
         paymentMode={paymentMode}
         onPaymentModeChange={(event) => {
           setPaymentMode(event.target.value)
-          markDraft()
+          setSaveError('')
         }}
         totals={totals}
-        taxRate={hospitalSettings ? Number(hospitalSettings.tax_rate) : TAX_RATE}
+        taxRate={savedBill ? Number(savedBill.tax_rate) : hospitalSettings ? Number(hospitalSettings.tax_rate) : TAX_RATE}
         savedBill={savedBill}
         isSaving={isSaving}
         error={saveError}
         onSubmit={saveBill}
+        onStartNewBill={startNewBill}
+        onEditSavedBill={() => navigate('/bills', { state: { editBillId: savedBill.id } })}
         onPrint={() => window.print()}
         employeeName={employee?.full_name}
         hospitalSettings={hospitalSettings}
