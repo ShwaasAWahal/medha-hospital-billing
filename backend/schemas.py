@@ -9,6 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from models import EmployeeRole
 
 
+PaymentReference = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=100)
+]
+
+
 class BaseSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -96,6 +101,7 @@ class BillCreate(BaseModel):
     patient_id: int = Field(gt=0)
     discount: Decimal = Field(default=Decimal("0.00"), ge=0, le=100, max_digits=12, decimal_places=2)
     payment_mode: str = Field(min_length=1, max_length=50)
+    payment_reference: PaymentReference | None = None
     items: list[BillItemCreate] = Field(min_length=1)
     # Optional so that already installed desktop apps keep working.
     request_key: str | None = Field(default=None, min_length=16, max_length=64)
@@ -105,8 +111,9 @@ class BillUpdate(BaseModel):
     patient_id: int | None = Field(default=None, gt=0)
     discount: Decimal | None = Field(default=None, ge=0, le=100, max_digits=12, decimal_places=2)
     payment_mode: str | None = Field(default=None, min_length=1, max_length=50)
+    payment_reference: PaymentReference | None = None
 
-    @field_validator("*", mode="before")
+    @field_validator("patient_id", "discount", "payment_mode", mode="before")
     @classmethod
     def reject_null(cls, value: Any) -> Any:
         if value is None:
@@ -130,6 +137,7 @@ class BillResponse(BaseSchema):
     tax: Decimal
     grand_total: Decimal
     payment_mode: str
+    payment_reference: str | None
     created_at: datetime
     discount_percent: Decimal = Field(validation_alias="effective_discount_percent")
     tax_rate: Decimal | None = Field(validation_alias="effective_tax_rate")
@@ -152,6 +160,7 @@ class BillListItem(BaseSchema):
     patient: PatientResponse
     grand_total: Decimal
     payment_mode: str
+    payment_reference: str | None
     created_at: datetime
     discount_percent: Decimal = Field(validation_alias="effective_discount_percent")
     cancelled_at: datetime | None

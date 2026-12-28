@@ -54,6 +54,7 @@ function NewBill() {
   const [hospitalSettings, setHospitalSettings] = useState(null)
   const [discount, setDiscount] = useState('0')
   const [paymentMode, setPaymentMode] = useState('')
+  const [paymentReference, setPaymentReference] = useState('')
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [savedBill, setSavedBill] = useState(null)
@@ -102,6 +103,7 @@ function NewBill() {
     setServices([createServiceRow()])
     setDiscount('0')
     setPaymentMode('')
+    setPaymentReference('')
     setSaveError('')
     setSavedBill(null)
     setRequestKey(createRequestKey())
@@ -180,6 +182,7 @@ function NewBill() {
         patient_id: selectedPatient.id,
         discount: Number(discount) || 0,
         payment_mode: paymentMode,
+        payment_reference: paymentReference.trim(),
         request_key: requestKey,
         items: services.map((service) => ({
           service_name: service.service_name.trim(),
@@ -219,6 +222,13 @@ function NewBill() {
         paymentMode={paymentMode}
         onPaymentModeChange={(event) => {
           setPaymentMode(event.target.value)
+          // A reference belongs to one payment method only.
+          setPaymentReference('')
+          setSaveError('')
+        }}
+        paymentReference={paymentReference}
+        onPaymentReferenceChange={(event) => {
+          setPaymentReference(event.target.value)
           setSaveError('')
         }}
         totals={totals}

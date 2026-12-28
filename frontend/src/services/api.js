@@ -8,6 +8,7 @@ export function getAccessToken() {
 
 export function setAccessToken(token, remember = false) {
   if (!token) throw new Error('An access token is required')
+  clearAccessToken()
   if (remember) {
     window.localStorage.setItem(TOKEN_KEY, token)
   } else {

@@ -31,6 +31,7 @@ function BillEditForm({ bill, isSaving, error, onCancel, onSubmit }) {
   const [patient, setPatient] = useState(bill.patient)
   const [discount, setDiscount] = useState(String(Number(bill.discount_percent)))
   const [paymentMode, setPaymentMode] = useState(bill.payment_mode)
+  const [paymentReference, setPaymentReference] = useState(bill.payment_reference ?? '')
   const paymentModes = ['Cash', 'Card', 'UPI']
 
   function handleSubmit(event) {
@@ -39,6 +40,7 @@ function BillEditForm({ bill, isSaving, error, onCancel, onSubmit }) {
       patient_id: patient.id,
       discount: Number(discount) || 0,
       payment_mode: paymentMode,
+      payment_reference: paymentReference.trim(),
     })
   }
 
@@ -61,11 +63,26 @@ function BillEditForm({ bill, isSaving, error, onCancel, onSubmit }) {
         </label>
         <label>
           Payment mode
-          <select value={paymentMode} onChange={(event) => setPaymentMode(event.target.value)} disabled={isSaving} required>
+          <select value={paymentMode} onChange={(event) => {
+            setPaymentMode(event.target.value)
+            setPaymentReference('')
+          }} disabled={isSaving} required>
             {!paymentModes.includes(paymentMode) && <option value={paymentMode}>{paymentMode}</option>}
             {paymentModes.map((mode) => <option key={mode} value={mode}>{mode}</option>)}
           </select>
         </label>
+        {paymentMode !== 'Cash' && (
+          <label className="full-width-field">
+            {paymentMode} reference number (optional)
+            <input
+              value={paymentReference}
+              onChange={(event) => setPaymentReference(event.target.value)}
+              maxLength="100"
+              autoComplete="off"
+              disabled={isSaving}
+            />
+          </label>
+        )}
       </div>
       <p className="form-note">Totals change only if you change the discount, using this bill's original tax rate. To correct services, cancel the bill and create a new one.</p>
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -239,7 +256,7 @@ function Bills() {
               type="search"
               value={invoiceSearch}
               onChange={(event) => updateFilter(setInvoiceSearch, event.target.value)}
-              placeholder="Invoice number"
+              placeholder="Invoice or reference number"
             />
           </label>
           <label>
@@ -324,7 +341,10 @@ function Bills() {
                         </td>
                         <td>{patient.phone || '—'}</td>
                         <td>{dateFormatter.format(new Date(bill.created_at))}</td>
-                        <td>{bill.payment_mode}</td>
+                        <td>
+                          <span className="table-primary">{bill.payment_mode}</span>
+                          {bill.payment_reference && <small>Ref: {bill.payment_reference}</small>}
+                        </td>
                         <td className="numeric"><strong>{currencyFormatter.format(Number(bill.grand_total))}</strong></td>
                         <td>
                           <div className="table-actions">
@@ -391,6 +411,7 @@ function Bills() {
             taxRate={Number(viewedBill.tax_rate)}
             grandTotal={Number(viewedBill.grand_total)}
             paymentMode={viewedBill.payment_mode}
+            paymentReference={viewedBill.payment_reference}
             cancelledAt={viewedBill.cancelled_at}
             cancellationReason={viewedBill.cancellation_reason}
             canPrint

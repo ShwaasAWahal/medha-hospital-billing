@@ -79,7 +79,7 @@ function Login() {
               onChange={(event) => setRememberMe(event.target.checked)}
               disabled={isLoading}
             />
-            Remember me
+            Remember me for 7 days on this computer
           </label>
           {error && <p className="form-error" role="alert">{error}</p>}
           <Button type="submit" className="button-block" disabled={isLoading}>

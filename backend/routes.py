@@ -4,7 +4,7 @@ from collections.abc import Callable
 from datetime import date
 from typing import Annotated, Literal, TypeVar
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -98,6 +98,7 @@ def login(
     request: Request,
     form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
     db: Annotated[Session, Depends(get_db)],
+    remember: Annotated[bool, Form()] = False,
 ) -> Token:
     client_ip = get_client_ip(request)
     if not register_attempt(db, form_data.username, client_ip):
@@ -119,7 +120,7 @@ def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
     clear_attempts(db, form_data.username, client_ip)
-    return Token(access_token=create_access_token(employee))
+    return Token(access_token=create_access_token(employee, remember))
 
 
 @router.get("/dashboard", response_model=DashboardResponse, tags=["dashboard"])
@@ -532,10 +533,19 @@ def search_audit_logs(
     query: SearchText = "",
     action: SearchText = "",
     table: SearchText = "",
+    date_from: date | None = None,
+    date_to: date | None = None,
     offset: Offset = 0,
-    limit: Limit = 20,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 20,
 ) -> AuditLogPage:
     items, total = crud.search_audit_logs(
-        db, query=query, action=action, table=table, offset=offset, limit=limit
+        db,
+        query=query,
+        action=action,
+        table=table,
+        date_from=date_from,
+        date_to=date_to,
+        offset=offset,
+        limit=limit,
     )
     return AuditLogPage(items=items, total=total)

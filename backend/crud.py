@@ -1,6 +1,6 @@
 """Database create, read, update, and delete operations."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Iterable, Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import threading
@@ -33,9 +33,10 @@ BILL_CREATE_FIELDS = {
     "employee_id",
     "discount",
     "payment_mode",
+    "payment_reference",
     "request_key",
 }
-BILL_UPDATE_FIELDS = {"patient_id", "discount", "payment_mode"}
+BILL_UPDATE_FIELDS = {"patient_id", "discount", "payment_mode", "payment_reference"}
 BILL_ITEM_FIELDS = {"service_name", "quantity", "unit_price"}
 EMPLOYEE_FIELDS = {"username", "password_hash", "full_name", "role"}
 SERVICE_FIELDS = {"name", "price"}
@@ -100,6 +101,8 @@ def _today() -> date:
 
 
 def _start_of(day: date) -> datetime:
+    # Half-typed dates such as year 0002 would overflow when converted to UTC.
+    day = min(max(day, date(1970, 1, 1)), date(2100, 1, 1))
     return datetime.combine(day, time.min, tzinfo=HOSPITAL_TIMEZONE)
 
 
@@ -114,6 +117,12 @@ def _patient_matches(query: str):
 # Patients
 
 
+def _highest_number(values: Iterable[str], prefix: str) -> int:
+    """Return the highest number used after a prefix, or 0 if there is none."""
+    suffixes = (value.removeprefix(prefix) for value in values)
+    return max((int(suffix) for suffix in suffixes if suffix.isdigit()), default=0)
+
+
 def _next_patient_code(db: Session) -> str:
     prefix = "P-"
     
@@ -124,13 +133,7 @@ def _next_patient_code(db: Session) -> str:
         statement = select(Patient.patient_code).where(Patient.patient_code.like(f"{prefix}%"))
         codes = db.scalars(statement).all()
         
-        max_seq = 0
-        for code in codes:
-            suffix = code.removeprefix(prefix)
-            if suffix.isdigit():
-                max_seq = max(max_seq, int(suffix))
-                
-        seq_row = InvoiceSequence(prefix=prefix, next_value=max_seq + 1)
+        seq_row = InvoiceSequence(prefix=prefix, next_value=_highest_number(codes, prefix) + 1)
         try:
             with db.begin_nested():
                 db.add(seq_row)
@@ -235,10 +238,15 @@ def _next_invoice_number(db: Session) -> str:
         # Find or create sequential row in invoice_sequences table with row-level locking
         seq_row = db.query(InvoiceSequence).filter(InvoiceSequence.prefix == prefix).with_for_update().first()
         if seq_row is None:
+            # Continue after bills that were saved before this counter existed.
+            numbers = db.scalars(
+                select(Bill.invoice_number).where(Bill.invoice_number.like(f"{prefix}%"))
+            ).all()
+            first_value = _highest_number(numbers, prefix) + 1
             try:
                 # Use a nested transaction/savepoint to handle concurrent inserts safely
                 with db.begin_nested():
-                    seq_row = InvoiceSequence(prefix=prefix, next_value=1)
+                    seq_row = InvoiceSequence(prefix=prefix, next_value=first_value)
                     db.add(seq_row)
             except Exception:
                 # Concurrent insert completed in another thread/transaction
@@ -289,6 +297,11 @@ def _get_bill_by_request_key(db: Session, request_key: str | None) -> Bill | Non
     return db.scalar(select(Bill).where(Bill.request_key == request_key))
 
 
+def _clean_payment_reference(payment_mode: str, reference: str | None) -> str | None:
+    """Cash has no reference, and an empty one is stored as NULL."""
+    return None if payment_mode == "Cash" else (reference or None)
+
+
 def _already_saved_bill(
     bill: Bill,
     bill_values: Mapping[str, Any],
@@ -306,6 +319,7 @@ def _already_saved_bill(
     is_same = (
         bill.patient_id == bill_values["patient_id"]
         and bill.payment_mode == bill_values["payment_mode"]
+        and bill.payment_reference == bill_values["payment_reference"]
         and bill.effective_discount_percent == discount_percent
         and bill.cancelled_at is None
         and item_keys(_item_values(item) for item in bill.items)
@@ -348,6 +362,9 @@ def create_bill(
     bill_values = _validated_values(values, BILL_CREATE_FIELDS)
     discount_percent = bill_values.pop("discount", Decimal("0.00"))
     request_key = bill_values.get("request_key")
+    bill_values["payment_reference"] = _clean_payment_reference(
+        bill_values["payment_mode"], bill_values.get("payment_reference")
+    )
     raw_items = [
         _validated_values(item_values, BILL_ITEM_FIELDS)
         for item_values in (items or ())
@@ -431,7 +448,10 @@ def search_bills(
     statement = select(Bill).join(Bill.patient)
     if invoice := invoice.strip():
         statement = statement.where(
-            Bill.invoice_number.icontains(invoice, autoescape=True)
+            or_(
+                Bill.invoice_number.icontains(invoice, autoescape=True),
+                Bill.payment_reference.icontains(invoice, autoescape=True),
+            )
         )
     if patient := patient.strip():
         statement = statement.where(_patient_matches(patient))
@@ -549,6 +569,9 @@ def update_bill(
     discount_percent = bill_values.pop("discount", bill.effective_discount_percent)
     for field, value in bill_values.items():
         setattr(bill, field, value)
+    bill.payment_reference = _clean_payment_reference(
+        bill.payment_mode, bill.payment_reference
+    )
 
     # Amounts change only when the discount does, and always at the tax rate the
     # bill was made with, never at the rate currently in Settings.
@@ -708,6 +731,8 @@ def search_audit_logs(
     query: str = "",
     action: str = "",
     table: str = "",
+    date_from: date | None = None,
+    date_to: date | None = None,
     offset: int = 0,
     limit: int,
 ) -> tuple[list[dict[str, Any]], int]:
@@ -727,6 +752,12 @@ def search_audit_logs(
         statement = statement.where(AuditLog.action == action)
     if table:
         statement = statement.where(AuditLog.target_table == table)
+    if date_from is not None:
+        statement = statement.where(AuditLog.timestamp >= _start_of(date_from))
+    if date_to is not None:
+        statement = statement.where(
+            AuditLog.timestamp < _start_of(date_to) + timedelta(days=1)
+        )
 
     rows = db.execute(
         _with_pagination(statement.order_by(AuditLog.id.desc()), offset, limit)

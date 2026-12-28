@@ -2,6 +2,8 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+import hashlib
+import hmac
 from typing import Annotated, Any
 
 import bcrypt
@@ -69,13 +71,28 @@ def authenticate_employee(db: Session, username: str, password: str) -> Employee
     return employee
 
 
-def create_access_token(employee: Employee) -> str:
+def _password_marker(employee: Employee) -> str:
+    """A value that changes with the password, so old logins stop working."""
+    return hmac.new(
+        settings.jwt_secret_key.encode(),
+        employee.password_hash.encode(),
+        hashlib.sha256,
+    ).hexdigest()[:16]
+
+
+def create_access_token(employee: Employee, remember: bool = False) -> str:
     now = datetime.now(UTC)
+    lifetime = (
+        timedelta(days=settings.remember_me_days)
+        if remember
+        else timedelta(minutes=settings.access_token_expire_minutes)
+    )
     payload: dict[str, Any] = {
         "sub": str(employee.id),
         "role": employee.role.value,
         "iat": now,
-        "exp": now + timedelta(minutes=settings.access_token_expire_minutes),
+        "exp": now + lifetime,
+        "pwd": _password_marker(employee),
     }
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
@@ -89,14 +106,17 @@ def get_current_employee(
             token,
             settings.jwt_secret_key,
             algorithms=[settings.jwt_algorithm],
-            options={"require": ["exp", "iat", "sub"]},
+            options={"require": ["exp", "iat", "sub", "pwd"]},
         )
         employee_id = int(payload["sub"])
+        password_marker = str(payload["pwd"])
     except (InvalidTokenError, KeyError, TypeError, ValueError):
         raise credentials_exception()
 
     employee = get_employee_by_id(db, employee_id)
-    if employee is None:
+    if employee is None or not hmac.compare_digest(
+        password_marker.encode(), _password_marker(employee).encode()
+    ):
         raise credentials_exception()
     current_employee_var.set(employee.id)
     db.info["employee_id"] = employee.id

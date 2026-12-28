@@ -6,7 +6,7 @@ import useDebouncedValue from '../hooks/useDebouncedValue.js'
 import usePagedList from '../hooks/usePagedList.js'
 import { searchAuditLogs } from '../services/auditService.js'
 
-const PAGE_SIZE = 8
+const PAGE_SIZES = [10, 25, 50, 100, 'all']
 
 const dateFormatter = new Intl.DateTimeFormat('en-IN', {
   dateStyle: 'medium',
@@ -76,18 +76,31 @@ function AuditLogs() {
   const [searchTerm, setSearchTerm] = useState('')
   const [tableFilter, setTableFilter] = useState('')
   const [actionFilter, setActionFilter] = useState('')
+  const [dateMode, setDateMode] = useState('any')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
+  const [pageSize, setPageSize] = useState(PAGE_SIZES[0])
   const [currentPage, setCurrentPage] = useState(1)
+  const lastDate = dateMode === 'day' ? dateFrom : dateTo
+  const isDateRangeReversed = dateMode === 'range' && dateFrom && dateTo && dateFrom > dateTo
   const {
     items: visibleLogs,
     total,
     totalPages,
     isLoading,
+    isRefreshing,
     error: loadError,
     reload,
   } = usePagedList(
     searchAuditLogs,
-    { query: useDebouncedValue(searchTerm), action: actionFilter, table: tableFilter },
-    { page: currentPage, pageSize: PAGE_SIZE, errorMessage: 'Unable to load security logs.' },
+    {
+      query: useDebouncedValue(searchTerm),
+      action: actionFilter,
+      table: tableFilter,
+      date_from: (dateMode !== 'any' && dateFrom) || undefined,
+      date_to: (dateMode !== 'any' && lastDate) || undefined,
+    },
+    { page: currentPage, pageSize, errorMessage: 'Unable to load security logs.' },
   )
 
   // Non-admins are redirected or denied
@@ -154,9 +167,15 @@ function AuditLogs() {
         }
         .audit-filters {
           display: grid;
-          grid-template-columns: 2fr 1fr 1fr;
+          grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
           gap: 16px;
           margin-bottom: 16px;
+        }
+        .page-size {
+          display: flex;
+          white-space: nowrap;
+          align-items: center;
+          gap: 8px;
         }
         @media (max-width: 768px) {
           .audit-filters {
@@ -217,7 +236,54 @@ function AuditLogs() {
               <option value="hospital_settings">Hospital Settings</option>
             </select>
           </label>
+          <label>
+            Date
+            <select
+              value={dateMode}
+              onChange={(e) => {
+                setDateMode(e.target.value)
+                setDateFrom('')
+                setDateTo('')
+                setCurrentPage(1)
+              }}
+            >
+              <option value="any">All dates</option>
+              <option value="day">Specific date</option>
+              <option value="range">Date range</option>
+            </select>
+          </label>
+          {dateMode !== 'any' && (
+            <label>
+              {dateMode === 'day' ? 'On' : 'From'}
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => {
+                  setDateFrom(e.target.value)
+                  setCurrentPage(1)
+                }}
+              />
+            </label>
+          )}
+          {dateMode === 'range' && (
+            <label>
+              To
+              <input
+                type="date"
+                value={dateTo}
+                min={dateFrom || undefined}
+                onChange={(e) => {
+                  setDateTo(e.target.value)
+                  setCurrentPage(1)
+                }}
+              />
+            </label>
+          )}
         </div>
+
+        {isDateRangeReversed && (
+          <p className="form-error" role="alert">The end date is before the start date.</p>
+        )}
 
         {isLoading ? (
           <LoadingState message="Loading security audit trail…" />
@@ -226,7 +292,21 @@ function AuditLogs() {
         ) : (
           <>
             <div className="table-meta">
-              <span>{total} entries found</span>
+              <span role="status">{isRefreshing ? 'Loading entries…' : `${total} entries found`}</span>
+              <label className="page-size">
+                Entries per page
+                <select
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(e.target.value === 'all' ? 'all' : Number(e.target.value))
+                    setCurrentPage(1)
+                  }}
+                >
+                  {PAGE_SIZES.map((size) => (
+                    <option key={size} value={size}>{size === 'all' ? 'All' : size}</option>
+                  ))}
+                </select>
+              </label>
             </div>
             <div className="table-wrap">
               <table className="patients-table">

@@ -19,6 +19,8 @@ function BillForm({
   onDiscountChange,
   paymentMode,
   onPaymentModeChange,
+  paymentReference,
+  onPaymentReferenceChange,
   totals,
   taxRate,
   savedBill,
@@ -169,6 +171,18 @@ function BillForm({
                 <option value="UPI">UPI</option>
               </select>
             </label>
+            {paymentMode && paymentMode !== 'Cash' && (
+              <label className="full-width-field">
+                {paymentMode} reference number (optional)
+                <input
+                  value={paymentReference}
+                  onChange={onPaymentReferenceChange}
+                  maxLength="100"
+                  autoComplete="off"
+                  disabled={isLocked}
+                />
+              </label>
+            )}
           </div>
         </section>
 
@@ -208,6 +222,7 @@ function BillForm({
         taxRate={taxRate}
         grandTotal={previewTotals.grandTotal}
         paymentMode={paymentMode}
+        paymentReference={paymentMode === 'Cash' ? '' : paymentReference.trim()}
         canPrint={Boolean(savedBill)}
         employeeName={savedBill?.employee?.full_name || employeeName}
         onPrint={onPrint}
